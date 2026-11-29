@@ -22,14 +22,21 @@
   --accent-soft: #dde5fa;
   --accent-strong: #2c4ea6; /* blue dark enough for text on sand */
   --sun: #9db6f2;
-  --warn: #3a59ad;
-  --danger: #283c98;
+  --warn: #9a6a00;
+  --danger: #c42b22;
+  /* Day status: real traffic-light colors, outside the blue theme (like the pain scale). */
   --green: #4f781a;
   --green-ink: #f7faff;
   --green-soft: #eaefcf;
-  --yellow: #9ab2ee;
-  --orange: #5c7cd8;
-  --red: #283c98;
+  --yellow: #b8860b;
+  --yellow-ink: #5c4a00;
+  --yellow-soft: #f6e7b0;
+  --orange: #c0571b;
+  --orange-ink: #7a2e0a;
+  --orange-soft: #f6d8c4;
+  --red: #c42b22;
+  --red-ink: #6b100c;
+  --red-soft: #f6d4d0;
   --blk-mobility: #9a4b82;
   --blk-core: #9a6a00;
   --blk-walking: #4f781a;
@@ -75,14 +82,20 @@
     --accent-soft: #2e3456;
     --accent-strong: #a6bcff;
     --sun: #b6c8ff;
-    --warn: #a3b8ff;
-    --danger: #7d94ff;
+    --warn: #f2c94c;
+    --danger: #f06a5e;
     --green: #a8c860;
     --green-ink: #1d2408;
     --green-soft: #2e3317;
-    --yellow: #b9c9ff;
-    --orange: #8ea6ff;
-    --red: #6a82f5;
+    --yellow: #f2c94c;
+    --yellow-ink: #f8e9b0;
+    --yellow-soft: #3d3310;
+    --orange: #f39a5d;
+    --orange-ink: #ffd0b0;
+    --orange-soft: #3d2414;
+    --red: #f06a5e;
+    --red-ink: #ffc4be;
+    --red-soft: #3d1816;
     --blk-mobility: #db92c6;
     --blk-core: #e6bb4f;
     --blk-walking: #a8c860;
@@ -845,7 +858,7 @@ details.lvl summary { cursor: pointer; }
 
 /* ---------------------------------------------------------------- work timer */
 .timer-chip { text-decoration: none; background: var(--green-soft); color: var(--green); font-variant-numeric: tabular-nums; }
-.timer-chip.due { background: var(--danger); animation: pulse 1s ease-in-out infinite; }
+.timer-chip.due { background: var(--red-soft); color: var(--red); animation: pulse 1s ease-in-out infinite; }
 .timer-card { text-align: center; }
 .timer-card h2 { margin-bottom: 6px; }
 .timer-card.due { border-color: var(--danger); box-shadow: 0 0 0 2px var(--danger) inset; }
@@ -893,10 +906,10 @@ details.lvl summary { cursor: pointer; }
   padding: 3px 8px;
   border-radius: 99px;
 }
-.status-green { background: color-mix(in srgb, var(--green) 18%, transparent); color: var(--green); }
-.status-yellow { background: color-mix(in srgb, var(--yellow) 22%, transparent); color: var(--warn); }
-.status-orange { background: color-mix(in srgb, var(--orange) 20%, transparent); color: var(--orange); }
-.status-red { background: color-mix(in srgb, var(--danger) 18%, transparent); color: var(--danger); }
+.status-green { background: var(--green-soft); color: var(--green); }
+.status-yellow { background: var(--yellow-soft); color: var(--yellow); }
+.status-orange { background: var(--orange-soft); color: var(--orange); }
+.status-red { background: var(--red-soft); color: var(--red); }
 
 .sore-grid { display: grid; gap: 8px; margin: 12px 0 4px; }
 .sore-btn {
@@ -918,8 +931,8 @@ details.lvl summary { cursor: pointer; }
 .sore-green .sore-dot { background: var(--green); }
 .sore-yellow .sore-dot { background: var(--yellow); }
 .sore-orange .sore-dot { background: var(--orange); }
-.sore-red .sore-dot { background: var(--danger); }
-.sore-btn.sore-red { border-color: color-mix(in srgb, var(--danger) 40%, var(--line)); }
+.sore-red .sore-dot { background: var(--red); }
+.sore-btn.sore-red { border-color: color-mix(in srgb, var(--red) 40%, var(--line)); }
 .sore-text { display: flex; flex-direction: column; gap: 1px; }
 .sore-text b { font-size: 15px; }
 .sore-text small { font-size: 13px; color: var(--muted); }
@@ -933,10 +946,10 @@ details.lvl summary { cursor: pointer; }
   margin-left: 4px;
   vertical-align: middle;
 }
-.sore-tag.sore-green { background: color-mix(in srgb, var(--green) 16%, transparent); color: var(--green); }
-.sore-tag.sore-yellow { background: color-mix(in srgb, var(--yellow) 20%, transparent); color: var(--warn); }
-.sore-tag.sore-orange { background: color-mix(in srgb, var(--orange) 18%, transparent); color: var(--orange); }
-.sore-tag.sore-red { background: color-mix(in srgb, var(--danger) 18%, transparent); color: var(--danger); }
+.sore-tag.sore-green { background: var(--green-soft); color: var(--green); }
+.sore-tag.sore-yellow { background: var(--yellow-soft); color: var(--yellow); }
+.sore-tag.sore-orange { background: var(--orange-soft); color: var(--orange); }
+.sore-tag.sore-red { background: var(--red-soft); color: var(--red); }
 
 @keyframes pulse { 50% { opacity: .55; } }
 @media (prefers-reduced-motion: reduce) {
@@ -1028,9 +1041,9 @@ details.lvl summary { cursor: pointer; }
 /* ---------------------------------------------------------------- check-ins (Phase 2) */
 .pill { display: inline-block; font-size: 12px; font-weight: 800; padding: 3px 10px; border-radius: 99px; background: var(--bg); color: var(--muted); white-space: nowrap; }
 .pill.green { background: var(--green-soft); color: var(--green); }
-.pill.yellow { background: color-mix(in srgb, var(--yellow) 28%, var(--card)); color: var(--warn); }
-.pill.orange { background: color-mix(in srgb, var(--orange) 28%, var(--card)); color: var(--danger); }
-.pill.red { background: var(--red); color: #fff; }
+.pill.yellow { background: var(--yellow-soft); color: var(--yellow); }
+.pill.orange { background: var(--orange-soft); color: var(--orange); }
+.pill.red { background: var(--red-soft); color: var(--red); }
 .dot { width: 14px; height: 14px; border-radius: 50%; flex: none; background: var(--line); border: 2px solid var(--line); box-sizing: border-box; }
 .dot.green { background: var(--green); border-color: var(--green); }
 .dot.yellow { background: var(--yellow); border-color: var(--yellow); }
@@ -1136,7 +1149,7 @@ button.ci-row:active { background: color-mix(in srgb, var(--line) 45%, transpare
 .chip-opt input:focus-visible + span { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
 .chip-opt.small span { padding: 4px 10px; font-size: 13px; }
 .chip-btn { font: inherit; font-size: 13px; font-weight: 800; color: var(--text); }
-.chip-btn.green { border-color: var(--green); } .chip-btn.yellow { border-color: var(--yellow); } .chip-btn.orange { border-color: var(--orange); } .chip-btn.red { border-color: var(--red); background: var(--red); color: #fff; }
+.chip-btn.green { border-color: var(--green); color: var(--green); } .chip-btn.yellow { border-color: var(--yellow); color: var(--yellow); } .chip-btn.orange { border-color: var(--orange); color: var(--orange); } .chip-btn.red { border-color: var(--red); background: var(--red-soft); color: var(--red); }
 .ci-items { margin: 14px 0; }
 .ci-item { border-top: 1px solid var(--line); padding: 4px 0; }
 .ci-item-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -1216,7 +1229,7 @@ button.ci-row:active { background: color-mix(in srgb, var(--line) 45%, transpare
 .announce-icon { font-size: 44px; line-height: 1; }
 .announce h2 { padding: 0; margin: 8px 0; }
 .announce ul { text-align: left; margin: 10px 0; padding-left: 20px; font-size: 14px; color: var(--muted); }
-.announce.up h2 { color: var(--green); } .announce.down h2 { color: var(--warn); } .announce.red h2 { color: var(--red); }
+.announce.up h2 { color: var(--green); } .announce.down h2 { color: var(--yellow); } .announce.red h2 { color: var(--red); }
 .equip-card h2 { margin-top: 0; }
 .btn.disabled, .btn:disabled { opacity: .5; }
 
