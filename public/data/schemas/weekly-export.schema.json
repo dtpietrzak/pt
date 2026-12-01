@@ -55,6 +55,10 @@
         },
         "config_version": {
           "type": "string"
+        },
+        "export_revision": {
+          "type": "integer",
+          "description": "App-side revision of the additive export fields (2 adds observations, pain context, Work-timer planned vs actual, missed-session reasons)."
         }
       },
       "additionalProperties": false,
@@ -216,33 +220,370 @@
         "relief": {
           "type": "object",
           "properties": {
-            "kind": { "const": "unplanned_relief" },
-            "start": { "type": "string" },
-            "end": { "type": "string" },
-            "total": { "type": "integer" },
+            "kind": {
+              "const": "unplanned_relief"
+            },
+            "start": {
+              "type": "string"
+            },
+            "end": {
+              "type": "string"
+            },
+            "total": {
+              "type": "integer"
+            },
             "by_type": {
               "type": "object",
-              "additionalProperties": { "type": "integer" }
+              "additionalProperties": {
+                "type": "integer"
+              }
             },
             "by_day": {
               "type": "array",
               "items": {
                 "type": "object",
                 "properties": {
-                  "local_date": { "type": "string" },
-                  "total": { "type": "integer" },
+                  "local_date": {
+                    "type": "string"
+                  },
+                  "total": {
+                    "type": "integer"
+                  },
                   "by_type": {
                     "type": "object",
-                    "additionalProperties": { "type": "integer" }
+                    "additionalProperties": {
+                      "type": "integer"
+                    }
                   }
                 },
                 "additionalProperties": false,
-                "required": ["local_date", "total"]
+                "required": [
+                  "local_date",
+                  "total"
+                ]
               }
             }
           },
           "additionalProperties": false,
-          "required": ["total"]
+          "required": [
+            "total"
+          ]
+        },
+        "strength_sessions_missed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "missed_session_reasons": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "not_scheduled",
+              "symptoms",
+              "time",
+              "forgot",
+              "other"
+            ]
+          }
+        },
+        "observations": {
+          "type": "object",
+          "description": "Readings behind each trend. not_recorded is never a zero.",
+          "properties": {
+            "morning_pain": {
+              "type": "object",
+              "properties": {
+                "of": {
+                  "type": "integer"
+                },
+                "recorded": {
+                  "type": "integer"
+                },
+                "censored": {
+                  "type": "integer"
+                },
+                "not_recorded": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "of",
+                "recorded",
+                "not_recorded"
+              ],
+              "additionalProperties": false
+            },
+            "morning_stiffness_min": {
+              "type": "object",
+              "properties": {
+                "of": {
+                  "type": "integer"
+                },
+                "recorded": {
+                  "type": "integer"
+                },
+                "censored": {
+                  "type": "integer"
+                },
+                "not_recorded": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "of",
+                "recorded",
+                "not_recorded"
+              ],
+              "additionalProperties": false
+            },
+            "woke_from_pain_count": {
+              "type": "object",
+              "properties": {
+                "of": {
+                  "type": "integer"
+                },
+                "recorded": {
+                  "type": "integer"
+                },
+                "censored": {
+                  "type": "integer"
+                },
+                "not_recorded": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "of",
+                "recorded",
+                "not_recorded"
+              ],
+              "additionalProperties": false
+            },
+            "sleep_hours": {
+              "type": "object",
+              "properties": {
+                "of": {
+                  "type": "integer"
+                },
+                "recorded": {
+                  "type": "integer"
+                },
+                "censored": {
+                  "type": "integer"
+                },
+                "not_recorded": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "of",
+                "recorded",
+                "not_recorded"
+              ],
+              "additionalProperties": false
+            },
+            "evening_pain_peak": {
+              "type": "object",
+              "properties": {
+                "of": {
+                  "type": "integer"
+                },
+                "recorded": {
+                  "type": "integer"
+                },
+                "censored": {
+                  "type": "integer"
+                },
+                "not_recorded": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "of",
+                "recorded",
+                "not_recorded"
+              ],
+              "additionalProperties": false
+            },
+            "first_pressure_h": {
+              "type": "object",
+              "properties": {
+                "of": {
+                  "type": "integer"
+                },
+                "recorded": {
+                  "type": "integer"
+                },
+                "censored": {
+                  "type": "integer"
+                },
+                "not_recorded": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "of",
+                "recorded",
+                "not_recorded"
+              ],
+              "additionalProperties": false
+            },
+            "first_sitting_pressure_min": {
+              "type": "object",
+              "properties": {
+                "of": {
+                  "type": "integer"
+                },
+                "recorded": {
+                  "type": "integer"
+                },
+                "censored": {
+                  "type": "integer"
+                },
+                "not_recorded": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "of",
+                "recorded",
+                "not_recorded"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "trend_status": {
+          "type": "object",
+          "properties": {
+            "first_pressure_h": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "recorded",
+                  "no_pressure",
+                  "not_recorded"
+                ]
+              }
+            },
+            "first_sitting_pressure_min": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "recorded",
+                  "no_pressure",
+                  "not_recorded"
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "pain_context_counts": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer"
+          }
+        },
+        "posture_cycle": {
+          "type": "object",
+          "description": "Work timer: planned vs actual per phase, how blocks ended, overruns.",
+          "properties": {
+            "overrun_threshold_pct": {
+              "type": "number"
+            },
+            "blocks": {
+              "type": "integer"
+            },
+            "by_phase": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "blocks": {
+                    "type": "integer"
+                  },
+                  "measured_blocks": {
+                    "type": "integer"
+                  },
+                  "prescribed_min_total": {
+                    "type": "number"
+                  },
+                  "actual_min_total": {
+                    "type": "number"
+                  },
+                  "actual_vs_prescribed_pct": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "ended": {
+                    "type": "object",
+                    "properties": {
+                      "alarm": {
+                        "type": "integer"
+                      },
+                      "manual_early": {
+                        "type": "integer"
+                      },
+                      "manual_late": {
+                        "type": "integer"
+                      },
+                      "sore_early": {
+                        "type": "integer"
+                      },
+                      "work_end": {
+                        "type": "integer"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "snoozed_blocks": {
+                    "type": "integer"
+                  },
+                  "overruns": {
+                    "type": "integer"
+                  },
+                  "longest_overrun_min": {
+                    "type": "number"
+                  },
+                  "early_reasons": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "integer"
+                    }
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "overruns": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "local_date": {
+                    "type": "string"
+                  },
+                  "phase": {
+                    "type": "string"
+                  },
+                  "prescribed_min": {
+                    "type": "number"
+                  },
+                  "actual_min": {
+                    "type": "number"
+                  },
+                  "pct": {
+                    "type": "number"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false
@@ -1315,6 +1656,21 @@
                 },
                 "symptoms": {
                   "$ref": "#/$defs/Symptoms"
+                },
+                "pain_context": {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "after_exercise",
+                      "prolonged_sitting",
+                      "prolonged_standing",
+                      "lifting",
+                      "poor_sleep",
+                      "unsure"
+                    ]
+                  },
+                  "uniqueItems": true,
+                  "description": "Optional: what might have caused a pain increase (multi-select)."
                 }
               },
               "additionalProperties": false,
@@ -1643,6 +1999,15 @@
                           },
                           "snoozes": {
                             "type": "integer"
+                          },
+                          "end_reason": {
+                            "enum": [
+                              "interrupted",
+                              "task_done",
+                              "needed_to_move",
+                              "other"
+                            ],
+                            "description": "Optional: why a block was ended early by hand."
                           }
                         },
                         "additionalProperties": false,
@@ -1681,6 +2046,21 @@
                 },
                 "symptoms": {
                   "$ref": "#/$defs/Symptoms"
+                },
+                "pain_context": {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "after_exercise",
+                      "prolonged_sitting",
+                      "prolonged_standing",
+                      "lifting",
+                      "poor_sleep",
+                      "unsure"
+                    ]
+                  },
+                  "uniqueItems": true,
+                  "description": "Optional: what might have caused a pain increase (multi-select)."
                 }
               },
               "additionalProperties": false,
@@ -1751,6 +2131,21 @@
                 },
                 "ready_for_tomorrow": {
                   "type": "boolean"
+                },
+                "pain_context": {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "after_exercise",
+                      "prolonged_sitting",
+                      "prolonged_standing",
+                      "lifting",
+                      "poor_sleep",
+                      "unsure"
+                    ]
+                  },
+                  "uniqueItems": true,
+                  "description": "Optional: what might have caused a pain increase (multi-select)."
                 }
               },
               "additionalProperties": false,

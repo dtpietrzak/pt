@@ -2,7 +2,7 @@
 // Data goes through ctx.store (the synced store), so everything here syncs like the rest of the app.
 import { evaluateAll, dailyMap } from "../engine.js";
 import { localDate, localTime, ulid } from "../util.js";
-import { checklist, dueNow, buildCheckIn, formFromCheckIn, summaryLine, redGuidance, tidyReasons, RED_FLAGS, TYPES, LABEL, noFlags, eveningFromLogs, keepEveningPressure, eveningLogsNote, morningTrend } from "../checkins.js";
+import { checklist, dueNow, buildCheckIn, formFromCheckIn, summaryLine, redGuidance, tidyReasons, RED_FLAGS, TYPES, LABEL, noFlags, PAIN_CONTEXT, painContextLabel, eveningFromLogs, keepEveningPressure, eveningLogsNote, morningTrend, eveningTrend } from "../checkins.js";
 import { forcedRestFromReliefLogs } from "../relief.js";
 import { recordGate, evaluate, engineConfig, templateItems, buildSession, clearRed } from "../pipeline.js";
 import { postureCheckinData, postureLogKey } from "../posture.js";
@@ -107,6 +107,13 @@ function oddHtml(f) {
     <div class="chips">${TAGS.map(([v, l]) => `<label class="chip-opt"><input type="checkbox" name="tag" value="${v}"${tags.has(v) ? " checked" : ""} /><span>${l}</span></label>`).join("")}</div>
     <label class="ci-q"><span class="ci-label">Note</span><textarea name="oddities" rows="2" placeholder="Anything worth remembering">${esc(f.oddities || "")}</textarea></label>`, !!(f.oddities || tags.size));
 }
+/** Optional multi-select shown only while the picked pain number is above the green band (see wireForm). */
+function painContextHtml(f, P) {
+  const on = new Set(f.pain_context || []);
+  const show = has(f.pain) && Number(f.pain) > P.green_max;
+  return `<div class="ci-q ci-ctx" data-pain-over="${P.green_max}"${show ? "" : " hidden"}><span class="ci-label">What might have caused it?</span><small class="ci-hint">Optional. Tap any that fit.</small>
+    <div class="chips">${PAIN_CONTEXT.map(([v, l]) => `<label class="chip-opt"><input type="checkbox" name="pain_ctx" value="${v}"${on.has(v) ? " checked" : ""} /><span>${esc(l)}</span></label>`).join("")}</div></div>`;
+}
 const safetyHtml = (f) => section("Symptoms and safety", `${symptomsHtml(f)}${redFlagsHtml(f)}${oddHtml(f)}`);
 
 const itemName = (ctx, key) => ctx.exById[ctx.docs.levels.levels.flatMap((l) => l.items).find((it) => it.item_key === key)?.exercise_id]?.name || key;
@@ -126,7 +133,7 @@ function formHtml(ctx, type, f) {
   const painQ = (label, hint = "") => qScale("pain", label, f.pain, { P, required: true, hint });
   let body = "";
   if (type === "morning") {
-    body = section("Pain", `${painQ("Back pain right now")}
+    body = section("Pain", `${painQ("Back pain right now")}${painContextHtml(f, P)}
         ${qStep("woke", "Times you noticed soreness when you flipped over at night", f.woke, { step: 1, hint: "Waking and rolling over, not waking because of pain." })}`)
       + section("Stiffness", `${qStep("stiffness_min", "How long until you loosened up", f.stiffness_min, { step: 5, unit: "min", hint: `Your usual is about ${B.stiffness_min} min.` })}
         ${qToggle("stiffness_still", "Still stiff right now", f.stiffness_still, { hint: "Then enter how long it's been so far." })}`)
@@ -148,14 +155,14 @@ function formHtml(ctx, type, f) {
       + safetyHtml(f);
   } else if (type === "evening") {
     const logsNote = f._logsNote || "";
-    body = section("Pain", `${painQ("Worst back pain today")}
+    body = section("Pain", `${painQ("Worst back pain today")}${painContextHtml(f, P)}
         ${qToggle("limited", "My back limited what I wanted to do", f.limited)}
         ${qStep("forced_rest", "Times you had to stop and rest outside of scheduled breaks", f.forced_rest, { step: 1, hint: "Pre-filled from today's Relief counters. Scheduled Work-timer breaks are not counted." })}
         ${qToggle("hip_shift", "Hips feel shifted to one side", f.hip_shift)}`)
       + (logsNote ? `<p class="ci-hint">${esc(logsNote)}</p>` : "")
       + safetyHtml(f);
   } else {
-    body = section("Pain", `${painQ("Back pain right now")}
+    body = section("Pain", `${painQ("Back pain right now")}${painContextHtml(f, P)}
         ${qToggle("ready", "I feel ready for tomorrow", f.ready)}`)
       + safetyHtml(f);
   }
@@ -220,7 +227,8 @@ function readForm(form, type) {
   const fd = new FormData(form), g = (n) => fd.get(n), b = (n) => fd.has(n);
   const n = (k) => (fd.get(k) === null || fd.get(k) === "" ? undefined : Number(fd.get(k)));
   const f = { pain: n("pain"), leg: g("leg") || "none", leg_trend: g("leg_trend") || undefined, numb: b("numb"), sharp: b("sharp"), sharp_context: g("sharp_context") || undefined,
-    sharp_settle_min: n("sharp_settle_min"), scary: b("scary"), flags: Object.fromEntries(RED_FLAGS.map(([k]) => [k, b(`flag_${k}`)])), oddities: g("oddities") || "", tags: fd.getAll("tag") };
+    sharp_settle_min: n("sharp_settle_min"), scary: b("scary"), flags: Object.fromEntries(RED_FLAGS.map(([k]) => [k, b(`flag_${k}`)])), oddities: g("oddities") || "", tags: fd.getAll("tag"),
+    pain_context: form.querySelector("[data-pain-over]")?.hidden ? [] : fd.getAll("pain_ctx") };
   if (type === "morning") Object.assign(f, { stiffness_min: n("stiffness_min"), stiffness_still: b("stiffness_still"), sleep_quality: n("sleep_quality"), woke: n("woke"), hip_shift: b("hip_shift"), window_ok: b("window_ok") });
   if (type === "post_workout") {
     Object.assign(f, { rpe: n("rpe"), form_breakdown: b("form_breakdown") });
@@ -282,6 +290,11 @@ export function wireForm(ctx, form) {
       else { const val = ctl?.value ?? ""; on = m[2] === "=" ? val === m[3] : val !== m[3]; }
       el.hidden = !on;
     }
+    // Optional "what might have caused it?" row: only while the picked pain number is above the green band.
+    for (const el of form.querySelectorAll("[data-pain-over]")) {
+      const v = form.elements.pain?.value;
+      el.hidden = !(v !== undefined && v !== "" && Number(v) > Number(el.dataset.painOver));
+    }
   };
   form.addEventListener("change", (e) => {
     e.target.closest(".ci-scale-q.missing")?.classList.remove("missing");
@@ -308,10 +321,11 @@ function answersHtml(ctx, c) {
   const painV = (n) => (has(n) ? `<b class="ci-pain ${band(n, P)}">${n}</b><small>/10</small>` : "—");
   const row = (label, value) => (has(value) ? `<div class="ci-ans"><dt>${esc(label)}</dt><dd>${value}</dd></div>` : "");
   const txt = (v) => (has(v) ? esc(v) : "");
+  const cause = row("What might have caused it", (d.pain_context || []).map((k) => esc(painContextLabel(k))).join(", "));
   const group = (title, rows) => (rows.trim() ? `<section class="ci-ans-sec"><h3>${esc(title)}</h3><dl>${rows}</dl></section>` : "");
   let html = "";
   if (c.type === "morning") {
-    html += group("Pain", row("Back pain on waking", painV(d.pain_on_waking)) + row("Soreness when flipping over", has(d.woke_from_pain_count) ? txt(d.woke_from_pain_count) : ""));
+    html += group("Pain", row("Back pain on waking", painV(d.pain_on_waking)) + row("Soreness when flipping over", has(d.woke_from_pain_count) ? txt(d.woke_from_pain_count) : "") + cause);
     html += group("Stiffness", row("Loosened up after", has(d.stiffness_min) ? `${esc(d.stiffness_min)} min${d.stiffness_still_present ? " (still stiff)" : ""}` : d.stiffness_still_present ? "Still stiff" : ""));
     html += group("Sleep", row("Hours slept", has(d.sleep_hours) ? fmtH(d.sleep_hours) : "") + row("Quality", has(d.sleep_quality) ? `${esc(d.sleep_quality)}/5` : ""));
     html += group("This morning", row("Kept the easy morning", yn(d.protection_window_respected)) + row("Hips shifted", yn(d.hip_shift)));
@@ -325,7 +339,7 @@ function answersHtml(ctx, c) {
     html += group("What you did", items);
   } else if (c.type === "evening") {
     const st = d.standing || {}, sit = d.sitting;
-    html += group("Pain", row("Worst back pain today", painV(d.pain_peak_today)) + row("Back limited you", yn(d.activity_limited)) + row("Unplanned relief (Relief counters)", txt(d.forced_rest_count)) + row("Hips shifted", yn(d.hip_shift)));
+    html += group("Pain", row("Worst back pain today", painV(d.pain_peak_today)) + row("Back limited you", yn(d.activity_limited)) + row("Unplanned relief (Relief counters)", txt(d.forced_rest_count)) + row("Hips shifted", yn(d.hip_shift)) + cause);
     const pressH = st.censored === true || st.first_pressure_h === null ? "Never, stayed comfortable" : has(st.first_pressure_h) ? `After ${fmtH(st.first_pressure_h)}` : "";
     html += group("From Today and the Work timer", row("Pressure reached 3/10", pressH)
       + row("Preventive standing breaks", txt(st.breaks_taken)) + row("Preventive decompression breaks", txt(st.decomp_breaks_done)) + row("Walking", has(d.walk_min) ? `${esc(d.walk_min)} min` : ""));
@@ -335,7 +349,7 @@ function answersHtml(ctx, c) {
         + row("Pressure reached 3/10", pressS) + row("Sitting flared symptoms", yn(sit.flared)));
     }
   } else {
-    html += group("Pain", row("Back pain at bedtime", painV(d.bedtime_pain)) + row("Ready for tomorrow", has(d.ready_for_tomorrow) ? yn(d.ready_for_tomorrow) : ""));
+    html += group("Pain", row("Back pain at bedtime", painV(d.bedtime_pain)) + row("Ready for tomorrow", has(d.ready_for_tomorrow) ? yn(d.ready_for_tomorrow) : "") + cause);
   }
   const flags = RED_FLAGS.filter(([k]) => c.red_flags?.[k]).map(([, l]) => l);
   const sym = row("Leg symptoms", sy.leg_symptoms && sy.leg_symptoms !== "none" ? `${esc(optLabel(LEG, sy.leg_symptoms))}${sy.leg_trend ? ` · ${esc(optLabel(LEG_TREND, sy.leg_trend).toLowerCase())}` : ""}` : "None")
@@ -444,17 +458,28 @@ export async function onClick(ctx, e) {
 }
 
 // Compact, date-ordered numbers so night-flip soreness can be watched next to morning pain and stiffness.
-export function morningTrendHtml(rows) {
-  if (!rows?.length) return "";
+// A reading nobody entered shows as "—" (not recorded), never 0, and each line says how many readings it rests on.
+export function morningTrendHtml(rows, evRows = []) {
+  if (!rows?.length && !evRows?.length) return "";
+  const missing = (v) => v === undefined || v === null || v === "";
   const line = (label, vals) => {
-    if (!vals.some((v) => v !== undefined && v !== null && v !== "")) return "";
-    const bits = vals.map((v) => (v === undefined || v === null || v === "" ? "—" : esc(v))).join(" · ");
-    return `<p class="small"><span class="muted">${esc(label)}</span> ${bits}</p>`;
+    const n = vals.filter((v) => !missing(v)).length;
+    if (!n) return "";
+    const bits = vals.map((v) => (missing(v) ? "—" : esc(v))).join(" · ");
+    return `<p class="small"><span class="muted">${esc(label)} (${n} of ${vals.length})</span> ${bits}</p>`;
   };
-  return `<section class="card"><div class="card-head"><h3>Morning trend</h3></div><div class="card-body">
-    ${line("Pain on waking", rows.map((r) => r.pain))}
-    ${line("Soreness when flipping over", rows.map((r) => r.flip_soreness))}
-    ${line("Stiffness (min)", rows.map((r) => r.stiffness_min))}
+  const body = [
+    line("Pain on waking", (rows || []).map((r) => r.pain)),
+    line("Soreness when flipping over", (rows || []).map((r) => r.flip_soreness)),
+    line("Stiffness (min)", (rows || []).map((r) => r.stiffness_min)),
+    line("First pressure standing (h)", (evRows || []).map((r) => r.standing_h)),
+    line("First pressure sitting (min)", (evRows || []).map((r) => r.sitting_min)),
+  ].join("");
+  if (!body) return "";
+  const hasNone = (evRows || []).some((r) => r.standing_h === "none" || r.sitting_min === "none");
+  return `<section class="card"><div class="card-head"><h3>Trends</h3></div><div class="card-body">
+    ${body}
+    <p class="small muted">— means not recorded.${hasNone ? " none means no pressure all day." : ""}</p>
   </div></section>`;
 }
 
@@ -484,7 +509,7 @@ export async function renderHistory(ctx, main) {
       ${decisions.length ? `<div class="decisions"><small class="muted">Plan decisions</small>${decisions.map((l) => `<p class="small">${esc(l.message || `${l.rule_id}: ${l.outcome}`)}</p>`).join("")}</div>` : ""}</section>`;
   };
   main.innerHTML = `${redBannerHtml(ctx)}<p><a class="link" href="#/today">← Today</a></p>
-    ${morningTrendHtml(morningTrend(v.checkins))}
+    ${morningTrendHtml(morningTrend(v.checkins), eveningTrend(v.checkins))}
     ${days.length ? days.map(card).join("") : '<section class="card"><p class="muted">Nothing here yet. Your check-ins and plan decisions will show up by day.</p></section>'}`;
   main.onclick = (e) => { onClick(ctx, e); };
   main.onchange = null;

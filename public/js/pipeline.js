@@ -143,6 +143,13 @@ export async function gatherExport(store, docs, profile, {
     store.all("checkins"), store.all("sessions"), store.all("days"), store.all("log"), store.all("patches").catch(() => []),
   ]);
   const dayMap = Object.fromEntries(days.map((d) => [d.local_date, d]));
+  const kv = await store.all("kv").catch(() => []);
+  const postureBlocks = {}, missedReasons = {};
+  for (const r of kv) {
+    if (typeof r.key !== "string") continue;
+    if (r.key.startsWith("posture:log:") && r.value?.blocks?.length) postureBlocks[r.key.slice(12)] = r.value.blocks;
+    else if (r.key.startsWith("missed:")) missedReasons[r.key.slice(7)] = r.value;
+  }
   const stateEnd = today <= end ? r.state : (await store.kvGet(`state_at:${end}`)) || r.state;
   const stateStart = (await store.kvGet(`state_at:${addDays(start, -1)}`)) || (await store.kvGet(`state_at:${start}`)) || r.state;
   const hashes = {
@@ -157,7 +164,7 @@ export async function gatherExport(store, docs, profile, {
   return buildExport({
     start, end, today, now: isoLocal(now), appVersion, config: docs.config, levels: docs.levels, hashes,
     profile: exportProfile, sport, stateStart, stateEnd, checkins, evals: r.evals, sessions, allSessions: sessions,
-    days: dayMap, daily: r.daily, decisionLog, patchLog, userNotes, agentBrief,
+    days: dayMap, daily: r.daily, postureBlocks, missedReasons, decisionLog, patchLog, userNotes, agentBrief,
   });
 }
 

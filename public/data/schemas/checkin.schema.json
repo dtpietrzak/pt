@@ -86,6 +86,21 @@
                 },
                 "symptoms": {
                   "$ref": "#/$defs/Symptoms"
+                },
+                "pain_context": {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "after_exercise",
+                      "prolonged_sitting",
+                      "prolonged_standing",
+                      "lifting",
+                      "poor_sleep",
+                      "unsure"
+                    ]
+                  },
+                  "uniqueItems": true,
+                  "description": "Optional: what might have caused a pain increase (multi-select)."
                 }
               },
               "additionalProperties": false,
@@ -414,6 +429,15 @@
                           },
                           "snoozes": {
                             "type": "integer"
+                          },
+                          "end_reason": {
+                            "enum": [
+                              "interrupted",
+                              "task_done",
+                              "needed_to_move",
+                              "other"
+                            ],
+                            "description": "Optional: why a block was ended early by hand."
                           }
                         },
                         "additionalProperties": false,
@@ -452,6 +476,21 @@
                 },
                 "symptoms": {
                   "$ref": "#/$defs/Symptoms"
+                },
+                "pain_context": {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "after_exercise",
+                      "prolonged_sitting",
+                      "prolonged_standing",
+                      "lifting",
+                      "poor_sleep",
+                      "unsure"
+                    ]
+                  },
+                  "uniqueItems": true,
+                  "description": "Optional: what might have caused a pain increase (multi-select)."
                 }
               },
               "additionalProperties": false,
@@ -522,6 +561,21 @@
                 },
                 "ready_for_tomorrow": {
                   "type": "boolean"
+                },
+                "pain_context": {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "after_exercise",
+                      "prolonged_sitting",
+                      "prolonged_standing",
+                      "lifting",
+                      "poor_sleep",
+                      "unsure"
+                    ]
+                  },
+                  "uniqueItems": true,
+                  "description": "Optional: what might have caused a pain increase (multi-select)."
                 }
               },
               "additionalProperties": false,

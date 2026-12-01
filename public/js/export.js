@@ -2,6 +2,9 @@
 import { addDays, isoWeek, weekStart, dayDiff, clone } from "./util.js";
 import { exportState, standingRatio, levelById } from "./engine.js";
 import { reliefRangeSummary, reliefLabel } from "./relief.js";
+import { summarizePostureWeek, OVERRUN_PCT } from "./posture-summary.js";
+import { painContextLabel } from "./checkins.js";
+import { missedLabel, cleanMissed, plannedPerWeek } from "./adherence.js";
 
 const SESSION_MODS = new Set(["poor_sleep", "illness", "unusual_load", "missing_morning_checkin", "pause_mode", "easy_dose"]);
 const SESSION_KEYS = ["id", "local_date", "started_at", "ended_at", "template", "level_id", "items", "gate_test_ids", "gate_results", "post_workout_checkin_id", "status", "tests", "final_color", "clean", "modifiers", "probation"];
@@ -47,7 +50,7 @@ export function buildExport(i) {
   const counts = { green: 0, yellow: 0, orange: 0, red: 0 };
   for (const d of days) if (d.daily_status) counts[d.daily_status]++;
   const level = levelById(i.levels, i.stateEnd.level_id);
-  const perWeek = level?.frequency?.strength_sessions_per_week ?? 0;
+  const perWeek = plannedPerWeek(level) ?? 0;
   const nDays = dayDiff(lastDay, i.start) + 1;
   const planned = Math.round((perWeek * nDays) / 7);
   const strengthDone = sessions.filter((s) => s.template === "strength_A" || s.template === "strength_B").length;
@@ -62,9 +65,24 @@ export function buildExport(i) {
   const adherenceParts = [planned ? strengthDone / planned : null, corePlanned ? coreDays / corePlanned : null].filter((x) => x !== null);
   const adherence = adherenceParts.length ? Math.round((100 * adherenceParts.reduce((a, b) => a + b, 0)) / adherenceParts.length) : 100;
   const gateRows = sessions.filter((s) => s.template === "gate_test").flatMap((s) => (s.gate_results || []).map((g) => ({ date: s.local_date, ...g, status: i.stateEnd.gate_tests?.[g.test_id]?.status || null })));
+  const ctxCounts = {};
+  for (const c of checkins) for (const k of c.data?.pain_context || []) ctxCounts[k] = (ctxCounts[k] || 0) + 1;
+  const blocksByDate = {};
+  for (let d = i.start; d <= lastDay; d = addDays(d, 1)) {
+    const fromLog = i.postureBlocks?.[d];
+    const ev = checkins.filter((c) => c.type === "evening" && c.local_date === d && c.data?.posture_cycle?.actual_blocks?.length).pop();
+    const bl = fromLog?.length ? fromLog : ev?.data.posture_cycle.actual_blocks;
+    if (bl?.length) blocksByDate[d] = bl;
+  }
+  const posture = summarizePostureWeek(blocksByDate);
+  const missedN = Math.max(0, planned - strengthDone);
+  const missedSaved = i.missedReasons?.[i.start];
+  const missedIds = missedN && missedSaved?.reasons ? cleanMissed(missedSaved.reasons) : [];
   const summary = {
     level_start: i.stateStart.level_id, level_end: i.stateEnd.level_id,
     strength_sessions_planned: planned, strength_sessions_completed: strengthDone,
+    strength_sessions_missed: missedN,
+    ...(missedIds.length ? { missed_session_reasons: missedIds } : {}),
     core_days_done: coreDays,
     walk_minutes_total: days.reduce((a, d) => a + (d.walk_min || 0), 0),
     daily_status_counts: counts,
@@ -85,6 +103,13 @@ export function buildExport(i) {
       sit_block_min: evenings.map((c) => c.data.posture_cycle?.sit_prescribed_min).filter((v) => typeof v === "number"),
       sleep_hours: mornings.filter((c) => typeof c.data.sleep_hours === "number").map((c) => c.data.sleep_hours),
     },
+    observations: observationCounts({ mornings, evenings }),
+    trend_status: {
+      first_pressure_h: evenings.map((c) => pressureStatus(c.data.standing?.first_pressure_h, c.data.standing)),
+      first_sitting_pressure_min: evenings.map((c) => pressureStatus(c.data.sitting?.first_pressure_min, c.data.sitting)),
+    },
+    ...(Object.keys(ctxCounts).length ? { pain_context_counts: ctxCounts } : {}),
+    ...(posture ? { posture_cycle: posture } : {}),
     gate_tests: gateRows,
     adherence_pct: adherence,
     relief: { kind: "unplanned_relief", ...reliefRangeSummary(i.days || {}, i.start, lastDay) },
@@ -100,6 +125,7 @@ export function buildExport(i) {
       week_start: i.start, week_end: i.end, generated_at: i.now, timezone: "America/Chicago",
       app_version: i.appVersion, plan_version: i.levels.plan_version ?? 1,
       levels_sha256: i.hashes.levels_sha256, exercises_sha256: i.hashes.exercises_sha256, config_version: i.config.config_version,
+      export_revision: 2,
       ...(i.hashes.tests_sha256 ? { tests_sha256: i.hashes.tests_sha256 } : {}),
       ...(i.hashes.profile_sha256 ? { profile_sha256: i.hashes.profile_sha256 } : {}),
       ...(i.hashes.posture_cycle_sha256 ? { posture_cycle_sha256: i.hashes.posture_cycle_sha256 } : {}),
@@ -112,6 +138,32 @@ export function buildExport(i) {
   };
   return { json, markdown: renderMarkdown(json, i), stem };
 }
+
+/**
+ * How many readings sit behind each trend. `of` = check-ins of that type; `recorded` = ones with a real number;
+ * `censored` = "no pressure all day" (a measurement, not a zero); `not_recorded` = nothing entered. Never counted as 0.
+ */
+export function observationCounts({ mornings, evenings }) {
+  const num = (v) => typeof v === "number" && Number.isFinite(v);
+  const plain = (list, get) => { const rec = list.filter((c) => num(get(c))).length; return { of: list.length, recorded: rec, not_recorded: list.length - rec }; };
+  const pressure = (get) => {
+    let recorded = 0, censored = 0;
+    for (const c of evenings) { const m = get(c); if (num(m?.first)) recorded++; else if (m?.censored) censored++; }
+    return { of: evenings.length, recorded, censored, not_recorded: evenings.length - recorded - censored };
+  };
+  return {
+    morning_pain: plain(mornings, (c) => c.data.pain_on_waking),
+    morning_stiffness_min: plain(mornings, (c) => c.data.stiffness_min),
+    woke_from_pain_count: plain(mornings, (c) => c.data.woke_from_pain_count),
+    sleep_hours: plain(mornings, (c) => c.data.sleep_hours),
+    evening_pain_peak: plain(evenings, (c) => c.data.pain_peak_today),
+    first_pressure_h: pressure((c) => (c.data.standing ? { first: c.data.standing.first_pressure_h, censored: c.data.standing.censored === true || c.data.standing.first_pressure_h === null } : null)),
+    first_sitting_pressure_min: pressure((c) => (c.data.sitting ? { first: c.data.sitting.first_pressure_min, censored: c.data.sitting.censored === true || c.data.sitting.first_pressure_min === null } : null)),
+  };
+}
+const pressureStatus = (v, o) => (typeof v === "number" && Number.isFinite(v) ? "recorded" : o && (o.censored === true || v === null) ? "no_pressure" : "not_recorded");
+/** One trend entry as text: a number, "no pressure" for censored, "not recorded" for nothing. */
+export const trendCell = (v, status) => (status === "censored" ? "no pressure" : v === null || v === undefined ? "not recorded" : String(v));
 
 function buildAttention(x) {
   const a = [];
@@ -177,10 +229,20 @@ export function renderMarkdown(x, i) {
   L.push("## Status snapshot", "");
   L.push(`- Level: **${s.level_start}** at start, **${s.level_end}** at end · mode: ${e.mode} · plan v${x.meta.plan_version}`);
   L.push(`- Daily statuses: green ${s.daily_status_counts.green}, yellow ${s.daily_status_counts.yellow}, orange ${s.daily_status_counts.orange}, red ${s.daily_status_counts.red}`);
-  L.push(`- Strength sessions: ${s.strength_sessions_completed} of ${s.strength_sessions_planned} · clean: ${s.clean_sessions} · core days: ${s.core_days_done} · walking: ${s.walk_minutes_total} min · adherence ${s.adherence_pct}%`);
-  L.push(`- Trend (morning stiffness min): [${s.trend.morning_stiffness_min.join(", ")}] · (pain on waking): [${(s.trend.morning_pain || []).join(", ")}] · (soreness when flipping over): [${(s.trend.woke_from_pain_count || []).join(", ")}] · (evening pain peak): [${s.trend.evening_pain_peak.join(", ")}] · (first pressure h): [${s.trend.first_pressure_h.map((v) => (v === null ? "censored" : v)).join(", ")}]`);
-  if ((s.trend.first_sitting_pressure_min || []).some((v) => v != null) || (s.trend.stand_block_min || []).some((v) => v != null))
-    L.push(`- Trend (sitting first pressure min): [${(s.trend.first_sitting_pressure_min || []).map((v) => (v === null ? "censored" : v)).join(", ")}] · (stand block min): [${(s.trend.stand_block_min || []).map((v) => v ?? "-").join(", ")}] · (sit block min): [${(s.trend.sit_block_min || []).map((v) => v ?? "-").join(", ")}]`);
+  L.push(`- Strength sessions: ${s.strength_sessions_completed} of ${s.strength_sessions_planned}${s.strength_sessions_missed ? ` (missed ${s.strength_sessions_missed}: ${s.missed_session_reasons?.length ? s.missed_session_reasons.map(missedLabel).join(", ") : "reason not recorded"})` : ""} · clean: ${s.clean_sessions} · core days: ${s.core_days_done} · walking: ${s.walk_minutes_total} min · adherence ${s.adherence_pct}%`);
+  const ob = s.observations || {}, st = s.trend_status || {};
+  const nOf = (k) => (ob[k] ? ` (n=${ob[k].recorded}${ob[k].censored ? ` + ${ob[k].censored} no pressure` : ""} of ${ob[k].of})` : "");
+  const list = (arr, k) => `[${(arr || []).map((v, n) => trendCell(v, st[k]?.[n] === "no_pressure" ? "censored" : st[k]?.[n])).join(", ")}]`;
+  L.push("- Trends. \"not recorded\" means nothing was entered (never 0); n is how many readings sit behind each one:");
+  L.push(`  - morning stiffness min${nOf("morning_stiffness_min")}: ${list(s.trend.morning_stiffness_min)}`);
+  L.push(`  - morning pain on waking${nOf("morning_pain")}: ${list(s.trend.morning_pain)}`);
+  L.push(`  - soreness when flipping over at night${nOf("woke_from_pain_count")}: ${list(s.trend.woke_from_pain_count)}`);
+  L.push(`  - evening pain peak${nOf("evening_pain_peak")}: ${list(s.trend.evening_pain_peak)}`);
+  L.push(`  - standing first pressure h${nOf("first_pressure_h")}: ${list(s.trend.first_pressure_h, "first_pressure_h")}`);
+  if ((s.trend.first_sitting_pressure_min || []).some((v) => v != null) || ob.first_sitting_pressure_min?.censored)
+    L.push(`  - sitting first pressure min${nOf("first_sitting_pressure_min")}: ${list(s.trend.first_sitting_pressure_min, "first_sitting_pressure_min")}`);
+  if ((s.trend.stand_block_min || []).length || (s.trend.sit_block_min || []).length)
+    L.push(`  - prescribed block min: stand [${(s.trend.stand_block_min || []).join(", ")}] · sit [${(s.trend.sit_block_min || []).join(", ")}]`);
   L.push(`- Baselines: stiffness ${e.baselines.stiffness_min} min, standing ${e.baselines.standing_h} h, sitting ${e.baselines.sitting_min ?? "-"} min, rest pain ${e.baselines.pain_rest ?? "-"}`);
   L.push(`- Lock: ${e.lock.easy_dose ? "easy-dose lock ON" : "off"} · clean streak ${e.level_clean_streak} · gate pending: ${e.gate_pending ? "yes" : "no"}${e.clinician_recommended ? " · **clinician recommended**" : ""}`);
   if (i.sport) L.push(`- Sport goal: ${i.sport}`);
@@ -197,8 +259,10 @@ export function renderMarkdown(x, i) {
   L.push("", "## Day by day", "", "| Date | Status | Walk min | Checklist done | Why |", "| --- | --- | --- | --- | --- |");
   for (const d of x.days) {
     const done = d.checklist.filter((c) => c.done).length;
-    L.push(`| ${d.local_date} | ${d.daily_status || "no check-ins"} | ${d.walk_min ?? 0} | ${done}/${d.checklist.length} | ${cell((d.daily_status_reasons || []).join("; ") || "-")} |`);
+    L.push(`| ${d.local_date} | ${d.daily_status || "no check-ins"} | ${d.walk_min ?? "not recorded"} | ${done}/${d.checklist.length} | ${cell((d.daily_status_reasons || []).join("; ") || "-")} |`);
   }
+  const ctxLines = x.checkins.filter((c) => c.data?.pain_context?.length).map((c) => `- ${c.local_date} ${c.type}: ${c.data.pain_context.map(painContextLabel).join(", ")}`);
+  if (ctxLines.length) L.push("", "### What David said might have caused a pain increase", ...ctxLines);
   const painLines = [];
   for (const d of x.days) {
     for (const f of (i.days?.[d.local_date]?.pain_flags || [])) {
@@ -206,6 +270,22 @@ export function renderMarkdown(x, i) {
     }
   }
   if (painLines.length) { L.push(""); L.push("### Unexpected pain flags"); L.push(...painLines); }
+  L.push("", "## Work timer: planned vs actual", "");
+  const pc = s.posture_cycle;
+  if (pc) {
+    const NAMES = { stand: "Stand", walk: "Walk", sit: "Sit", decompress: "Decompress" };
+    L.push(`Blocks that ran past ${pc.overrun_threshold_pct}% of their planned minutes are flagged as overruns. "Early" = switched by hand before the alarm; "Sore" = ended with Sore early.`, "");
+    L.push("| Phase | Blocks | Planned min | Actual min | Actual vs planned | Alarm | Early by hand | Late by hand | Sore early | Work end | Overruns |", "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+    for (const [ph, p] of Object.entries(pc.by_phase)) {
+      L.push(`| ${NAMES[ph] || ph} | ${p.blocks} | ${p.measured_blocks ? p.prescribed_min_total : "not recorded"} | ${p.measured_blocks ? p.actual_min_total : "not recorded"} | ${p.actual_vs_prescribed_pct === null ? "not recorded" : `${p.actual_vs_prescribed_pct}%`} | ${p.ended.alarm} | ${p.ended.manual_early} | ${p.ended.manual_late} | ${p.ended.sore_early} | ${p.ended.work_end} | ${p.overruns} |`);
+    }
+    for (const [ph, p] of Object.entries(pc.by_phase)) {
+      const er = Object.entries(p.early_reasons || {}).map(([k, n]) => `${n}× ${k === "not_given" ? "no reason given" : k.replace(/_/g, " ")}`);
+      if (er.length) L.push("", `- ${NAMES[ph] || ph} blocks ended early by hand: ${er.join(", ")}.`);
+    }
+    if (pc.overruns.length) { L.push("", "Overruns:"); for (const o of pc.overruns) L.push(`- ${o.local_date} ${NAMES[o.phase] || o.phase}: ${o.actual_min} min of ${o.prescribed_min} planned (${o.pct}%)`); }
+    else L.push("", "No block ran well over its planned time.");
+  } else L.push("No Work-timer blocks recorded this week.");
   L.push("", "## Gate tests", "");
   if (s.gate_tests.length) for (const g of s.gate_tests) L.push(`- ${g.date} ${g.test_id}: ${g.value} (${g.passed ? "provisional pass" : "not passed"}; now ${g.status || "-"})`);
   else L.push("None run this week.");

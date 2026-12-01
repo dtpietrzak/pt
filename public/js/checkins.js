@@ -21,6 +21,14 @@ export const RED_FLAGS = [
   ["unexplained_weight_loss", "Unexplained weight loss", "clinician"],
   ["new_swelling_in_back", "New swelling in the back", "clinician"],
 ];
+/** Optional "what might have caused it?" answers for a check-in whose pain is above the green band. */
+export const PAIN_CONTEXT = [
+  ["after_exercise", "After exercise"], ["prolonged_sitting", "Prolonged sitting"], ["prolonged_standing", "Prolonged standing"],
+  ["lifting", "Lifting"], ["poor_sleep", "Poor sleep"], ["unsure", "Not sure"],
+];
+export const painContextLabel = (id) => PAIN_CONTEXT.find(([k]) => k === id)?.[1] ?? id;
+/** Keep only known ids, once each, in menu order. */
+export const cleanPainContext = (list) => PAIN_CONTEXT.map(([k]) => k).filter((k) => (list || []).includes(k));
 export const noFlags = () => Object.fromEntries(RED_FLAGS.map(([k]) => [k, false]));
 
 const hm = (t) => { const [h, m] = t.split(":").map(Number); return h * 60 + m; };
@@ -162,6 +170,11 @@ export function buildCheckIn(type, f, ctx) {
     data = { bedtime_pain: pain(f.pain), symptoms: buildSymptoms(f, f.pain) };
     if (f.ready !== undefined) data.ready_for_tomorrow = !!f.ready;
   } else throw new Error(`Unknown check-in type: ${type}`);
+  // Optional context for a pain increase (morning, evening and night forms). Absent unless something was ticked.
+  if (type === "morning" || type === "evening" || type === "night") {
+    const ctxIds = cleanPainContext(f.pain_context);
+    if (ctxIds.length) data.pain_context = ctxIds;
+  }
 
   const rec = {
     type, id: ctx.existing?.id || ctx.id, ts: ctx.existing?.ts || isoLocal(now),
@@ -184,6 +197,7 @@ export function formFromCheckIn(c) {
     scary: !!c.anything_new_or_scary || Object.values(c.red_flags || {}).some(Boolean), flags: { ...(c.red_flags || {}) },
     oddities: c.oddities || "", tags: [...(c.oddity_tags || [])],
   };
+  if (d.pain_context?.length) f.pain_context = [...d.pain_context];
   if (c.type === "morning") Object.assign(f, { pain: d.pain_on_waking, window_ok: d.protection_window_respected, stiffness_min: d.stiffness_min, stiffness_still: !!d.stiffness_still_present, sleep_hours: d.sleep_hours, sleep_quality: d.sleep_quality, woke: d.woke_from_pain_count, hip_shift: d.hip_shift });
   if (c.type === "post_workout") Object.assign(f, { pain: d.pain_peak, pain15: d.pain_15min_after, rpe: d.rpe, settle: d.settle_bucket, form_breakdown: d.form_breakdown, items: (d.completed_items || []).map((i) => ({ ...i, problem: i.pain_peak !== undefined || !!i.sharp_electrical || !!i.form_breakdown, sharp: i.sharp_electrical, form: i.form_breakdown })) });
   if (c.type === "evening") {
@@ -291,6 +305,25 @@ export function morningTrend(checkins, { limit = 14, end = null } = {}) {
   return [...byDate.keys()].sort().slice(-limit).map((d) => {
     const data = byDate.get(d).data || {};
     return { local_date: d, pain: data.pain_on_waking, stiffness_min: data.stiffness_min, flip_soreness: data.woke_from_pain_count };
+  });
+}
+
+/**
+ * Last `limit` evening check-ins, oldest first, one per day: first-pressure readings for standing (h) and sitting (min).
+ * A value is a number, "none" (no pressure all day, a real answer) or null (nothing entered). Never 0 for a missing reading.
+ */
+export function eveningTrend(checkins, { limit = 14, end = null } = {}) {
+  const byDate = new Map();
+  for (const c of checkins || []) {
+    if (c.type !== "evening") continue;
+    if (end && c.local_date > end) continue;
+    const prev = byDate.get(c.local_date);
+    if (!prev || c.ts >= prev.ts) byDate.set(c.local_date, c);
+  }
+  const read = (o, key) => (!o ? null : typeof o[key] === "number" ? o[key] : o.censored === true || o[key] === null ? "none" : null);
+  return [...byDate.keys()].sort().slice(-limit).map((d) => {
+    const data = byDate.get(d).data || {};
+    return { local_date: d, standing_h: read(data.standing, "first_pressure_h"), sitting_min: read(data.sitting, "first_pressure_min") };
   });
 }
 

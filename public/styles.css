@@ -1346,3 +1346,11 @@ button.ci-row:active { background: color-mix(in srgb, var(--line) 45%, transpare
 }
 .relief-hist { margin: 8px 0; }
 .relief-hist small { display: block; margin-bottom: 4px; }
+
+/* ---------------------------------------------------------------- optional context chips, timer overruns, missed sessions */
+.ci-ctx { margin-top: 10px; }
+.ci-ctx[hidden] { display: none !important; }
+.t-reason { margin-top: 12px; }
+.chip-btn.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-strong); }
+.t-over { display: inline-block; font-size: 11px; font-weight: 800; padding: 2px 7px; border-radius: 99px; margin-left: 4px; background: var(--orange-soft); color: var(--orange); }
+.missed-card .row-actions { margin-top: 12px; }

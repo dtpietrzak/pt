@@ -3,10 +3,11 @@
 // so every device sees it; alarms ring only on the device that started work mode unless the app setting says otherwise.
 import {
   TIMER_KEY, LAST_FALLBACK_KEY, SORENESS_LEVELS, postureLogKey, startTimer, switchPhase, soreEarly, snooze, stopTimer, tick, isDue, deadlineOf, remainingMs,
-  snoozesLeft, followingPhase, phaseMinutes, phaseName, timerSettings, summarizeBlocks, postureDailyLog, inWorkHours, postureConfig, initPostureState,
+  END_REASONS, snoozesLeft, followingPhase, phaseMinutes, phaseName, timerSettings, summarizeBlocks, postureDailyLog, inWorkHours, postureConfig, initPostureState,
   applyPosture, evaluateSorenessTrend, workDayPostureEvent,
 } from "./posture.js";
 import { manualEvent } from "./engine.js";
+import { blockPct, isOverrun } from "./posture-summary.js";
 import { localDate, isoLocal } from "./util.js";
 import { openSheet, closeSheet, confirmSheet } from "./ui/dom.js";
 import { unlockAudio, audioReady, playAlarm, fmtClock } from "./audio.js";
@@ -149,9 +150,9 @@ export function createTimerUI({ store, ctx, setState, toast, root, chip }) {
     return true;
   }
 
-  function promptPhaseSoreness(phaseId, { subtitle = "" } = {}) {
+  function promptPhaseSoreness(phaseId, { subtitle = "", askReason = false } = {}) {
     return new Promise((resolve) => {
-      let settled = false;
+      let settled = false, reason = null;
       const finish = (val) => {
         if (settled) return;
         settled = true;
@@ -168,19 +169,27 @@ export function createTimerUI({ store, ctx, setState, toast, root, chip }) {
               <span class="sore-text"><b>${esc(s.label)}</b><small>${esc(s.hint)}</small></span>
             </button>`).join("")}
         </div>
+        ${askReason ? `<div class="t-reason"><span class="small muted">Why end it early? (optional)</span>
+          <div class="chips">${END_REASONS.map(([id, l]) => `<button class="chip-btn" type="button" aria-pressed="false" data-reason="${id}">${esc(l)}</button>`).join("")}</div></div>` : ""}
         <div class="sheet-actions">
           <button class="btn" type="button" data-skip-sore>Skip rating</button>
         </div>`, { onClose: () => finish(null) });
 
       rootEl.onclick = (e) => {
+        const why = e.target.closest("[data-reason]");
+        if (why) {
+          reason = reason === why.dataset.reason ? null : why.dataset.reason;
+          for (const b of rootEl.querySelectorAll("[data-reason]")) { const on = b.dataset.reason === reason; b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on)); }
+          return;
+        }
         const pick = e.target.closest("[data-sore]");
         if (pick) {
-          finish({ soreness: pick.dataset.sore });
+          finish({ soreness: pick.dataset.sore, reason });
           closeSheet();
           return;
         }
         if (e.target.closest("[data-skip-sore]")) {
-          finish({ soreness: null });
+          finish({ soreness: null, reason });
           closeSheet();
         }
       };
@@ -199,10 +208,12 @@ export function createTimerUI({ store, ctx, setState, toast, root, chip }) {
   async function finishAndSwitch(how) {
     unlockAudio();
     if (!timer?.active) return;
+    const early = how === "manual" && !isDue(timer, Date.now());
     const picked = await promptPhaseSoreness(timer.phase, {
       subtitle: how === "sore_early"
         ? "Ending this block early — how sore are you right now?"
         : "Quick check before moving to the next phase.",
+      askReason: early,
     });
     if (!picked) return; // dismissed without switching
     const prev = timer;
@@ -211,7 +222,7 @@ export function createTimerUI({ store, ctx, setState, toast, root, chip }) {
     if (soreness === "flare") {
       await triggerFlare({ confirmFirst: false });
     }
-    const next = switchPhase(prev, Date.now(), doses(), effectiveHow, cfg(), soreness);
+    const next = switchPhase(prev, Date.now(), doses(), effectiveHow, cfg(), soreness, effectiveHow === "manual" ? picked.reason : null);
     if (next !== prev) await save(next, prev);
   }
 
@@ -375,7 +386,7 @@ export function createTimerUI({ store, ctx, setState, toast, root, chip }) {
         <ul class="t-log">${blocks.slice(-12).reverse().map((b) => {
           const sr = b.soreness ? SORENESS_BY_ID[b.soreness] : null;
           const tag = sr ? ` <span class="sore-tag sore-${sr.color}">${esc(sr.label)}</span>` : "";
-          return `<li><span>${dlg.hhmm(b.started_at)} ${ICON[b.phase] || ""} ${esc(phaseName(c, b.phase))}</span><span>${b.actual_min}/${b.prescribed_min} min${b.ended_how === "sore_early" ? " · sore early" : b.ended_how === "manual" ? " · early" : b.snoozes ? ` · snoozed ${b.snoozes}×` : ""}${tag}</span></li>`;
+          return `<li><span>${dlg.hhmm(b.started_at)} ${ICON[b.phase] || ""} ${esc(phaseName(c, b.phase))}</span><span>${b.actual_min}/${b.prescribed_min} min${b.ended_how === "sore_early" ? " · sore early" : b.ended_how === "manual" && blockPct(b) !== null && blockPct(b) < 100 ? ` · early${b.end_reason ? ` (${esc((END_REASONS.find(([k]) => k === b.end_reason) || [])[1] || b.end_reason).toLowerCase()})` : ""}` : b.snoozes ? ` · snoozed ${b.snoozes}×` : ""}${isOverrun(b) ? ` <span class="t-over">${blockPct(b)}% of plan</span>` : ""}${tag}</span></li>`;
         }).join("")}</ul>
         </div>
       </section>`;

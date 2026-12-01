@@ -2,7 +2,7 @@
 import { esc, fmtDate, today } from "./dom.js";
 import { flagsOf } from "../pain-flags.js";
 import { reliefWeekHtml } from "./relief.js";
-import { morningTrend } from "../checkins.js";
+import { morningTrend, eveningTrend } from "../checkins.js";
 import { morningTrendHtml } from "./checkins.js";
 import { MILESTONES, milestoneOn } from "../milestones.js";
 import { localDate, addDays, dayDiff } from "../util.js";
@@ -88,7 +88,7 @@ function timelineHtml(ctx) {
 async function fillMorningTrend(ctx, slot) {
   if (!slot || !ctx.store?.all) return;
   const checkins = await ctx.store.all("checkins");
-  const html = morningTrendHtml(morningTrend(checkins));
+  const html = morningTrendHtml(morningTrend(checkins), eveningTrend(checkins));
   if (html) slot.outerHTML = html;
   else slot.remove();
 }

@@ -191,7 +191,7 @@ export function postureEventFromEvening(evening, dailyStatus, baselines, standCo
 // timer = {
 //   v, active, session_id, local_date, started_at, device_id, override_quiet,
 //   phase, phase_started_at, phase_min, queue: [phase ids forced next], snoozes, snooze_until,
-//   blocks: [{ phase, prescribed_min, actual_min, started_at, ended_at, ended_how, snoozes }],
+//   blocks: [{ phase, prescribed_min, actual_min, started_at, ended_at, ended_how, snoozes, end_reason? }],
 //   early_switches: [{ phase, prescribed_min, actual_min, reason }], stopped_at, stopped_how
 // }
 // A phase "falls due" at its deadline: the alarm rings and stays until the user switches, snoozes
@@ -199,6 +199,9 @@ export function postureEventFromEvening(evening, dailyStatus, baselines, standCo
 // The next phase's clock starts when the user switches.
 // =====================================================================================
 export const MIN = 60000;
+/** Optional answers when a block is ended early by hand (stored as block.end_reason). */
+export const END_REASONS = [["interrupted", "Interrupted"], ["task_done", "Finished what I was doing"], ["needed_to_move", "Needed to move"], ["other", "Other"]];
+export const END_REASON_IDS = END_REASONS.map(([k]) => k);
 export const TIMER_KEY = "timer";
 export const LAST_FALLBACK_KEY = "posture:last_fallback_date";
 export const postureLogKey = (ymd) => `posture:log:${ymd}`;
@@ -274,9 +277,10 @@ export const isDue = (t, now) => !!t?.active && now >= deadlineOf(t);
 export const remainingMs = (t, now) => deadlineOf(t) - now;
 export function snoozesLeft(t, settings) { return Math.max(0, (settings.max_snoozes_per_phase ?? 2) - (t.snoozes || 0)); }
 
-function closeBlock(t, now, how, soreness = null) {
+function closeBlock(t, now, how, soreness = null, endReason = null) {
   const actual = round1((now - t.phase_started_at) / MIN);
   const b = { phase: t.phase, prescribed_min: t.phase_min, actual_min: actual, started_at: isoAt(t.phase_started_at), ended_at: isoAt(now), ended_how: how, snoozes: t.snoozes || 0 };
+  if (endReason && END_REASON_IDS.includes(endReason)) b.end_reason = endReason;
   if (soreness && Object.prototype.hasOwnProperty.call(SORENESS_SCORE, soreness)) {
     b.soreness = soreness;
     b.soreness_score = SORENESS_SCORE[soreness];
@@ -288,10 +292,10 @@ function closeBlock(t, now, how, soreness = null) {
  * Leave the current phase. how: "alarm" (switched when it fell due), "manual" (switched early, not sore),
  * "sore_early". Optional soreness: "none" | "mild" | "moderate" | "flare". Returns a new timer.
  */
-export function switchPhase(t, now, doses, how, cfg = CFG, soreness = null) {
+export function switchPhase(t, now, doses, how, cfg = CFG, soreness = null, endReason = null) {
   if (!t.active) return t;
   const ended = how === "alarm" && (t.snoozes || 0) > 0 ? "snooze_then_switch" : how;
-  const block = closeBlock(t, now, ended, soreness);
+  const block = closeBlock(t, now, ended, soreness, endReason);
   const early = how === "sore_early" || how === "manual";
   const { next, queue } = followingPhase(cfg, t, doses, how);
   return {
@@ -456,8 +460,8 @@ export function postureCheckinData(blocks, earlySwitches, doses) {
     work_mode_used: blocks.length > 0, cycles_completed: s.cycles_completed,
     stand_prescribed_min: doses.stand_min, sit_prescribed_min: doses.sit_min, decomp_done: s.decomp_done,
     early_switches: earlySwitches.map((e) => ({ phase: e.phase, prescribed_min: e.prescribed_min, actual_min: e.actual_min, reason: e.reason })),
-    actual_blocks: blocks.map(({ phase, prescribed_min, actual_min, started_at, ended_at, ended_how, snoozes }) => ({
-      phase, prescribed_min, actual_min, started_at, ended_at, ended_how, snoozes,
+    actual_blocks: blocks.map(({ phase, prescribed_min, actual_min, started_at, ended_at, ended_how, snoozes, end_reason }) => ({
+      phase, prescribed_min, actual_min, started_at, ended_at, ended_how, snoozes, ...(end_reason ? { end_reason } : {}),
     })),
   };
 }
