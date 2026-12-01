@@ -89,7 +89,9 @@ async function markExported(store, start) {
 export async function renderExport(ctx, main) {
   const d = today();
   const current = weekRange(d);
-  let start = (await ctx.store.kvGet("export_week")) || current.start;
+  // Open on the finished week that's waiting to be exported, so exporting it clears the Settings badge.
+  const due = await exportDueInfo(ctx);
+  let start = due.due ? due.start : (await ctx.store.kvGet("export_week")) || current.start;
   if (start > current.start) start = current.start;
   await draw(ctx, main, start);
 }

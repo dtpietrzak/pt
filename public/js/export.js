@@ -4,11 +4,27 @@ import { exportState, standingRatio, levelById } from "./engine.js";
 import { reliefRangeSummary, reliefLabel } from "./relief.js";
 import { summarizePostureWeek, OVERRUN_PCT } from "./posture-summary.js";
 import { painContextLabel } from "./checkins.js";
-import { missedLabel, cleanMissed, plannedPerWeek } from "./adherence.js";
+import { missedLabel, cleanMissed } from "./adherence.js";
 
 const SESSION_MODS = new Set(["poor_sleep", "illness", "unusual_load", "missing_morning_checkin", "pause_mode", "easy_dose"]);
 const SESSION_KEYS = ["id", "local_date", "started_at", "ended_at", "template", "level_id", "items", "gate_test_ids", "gate_results", "post_workout_checkin_id", "status", "tests", "final_color", "clean", "modifiers", "probation"];
 const PROFILE_KEYS = ["name", "timezone", "body_weight_lb", "sports", "equipment", "baselines", "notify", "settings"];
+/** A weekly frequency as a whole count: a number, or the low end of a range string like "2-3" or "5-6". */
+export function weeklyCount(v, fallback = 0) {
+  if (typeof v === "number" && Number.isFinite(v)) return Math.max(0, Math.round(v));
+  const n = parseInt(String(v ?? ""), 10);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+/** One copy per session id (a session synced twice must count once); the latest-ended copy wins. */
+function dedupeSessions(sessions) {
+  const byId = new Map();
+  for (const s of sessions || []) {
+    const key = s.id || `${s.local_date || ""}:${s.template || ""}:${s.started_at || ""}`;
+    const prev = byId.get(key);
+    if (!prev || String(s.ended_at || "") >= String(prev.ended_at || "")) byId.set(key, s);
+  }
+  return [...byId.values()];
+}
 const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o[k] !== undefined).map((k) => [k, o[k]]));
 
 export function weekRange(anyDate) {
@@ -29,7 +45,7 @@ export function buildExport(i) {
   const inWeek = (d) => d >= i.start && d <= i.end;
   const lastDay = i.end < i.today ? i.end : i.today;
   const checkins = i.checkins.filter((c) => inWeek(c.local_date)).sort((a, b) => (a.ts < b.ts ? -1 : 1));
-  const sessions = i.sessions.filter((s) => inWeek(s.local_date)).sort((a, b) => (a.local_date < b.local_date ? -1 : 1)).map((s) => {
+  const sessions = dedupeSessions(i.sessions).filter((s) => inWeek(s.local_date)).sort((a, b) => (a.local_date < b.local_date ? -1 : 1)).map((s) => {
     const d = pick(clone(s), SESSION_KEYS);
     if (d.modifiers) d.modifiers = d.modifiers.filter((m) => SESSION_MODS.has(m));
     if (d.status === "pending") d.status = "provisional";
@@ -50,19 +66,21 @@ export function buildExport(i) {
   const counts = { green: 0, yellow: 0, orange: 0, red: 0 };
   for (const d of days) if (d.daily_status) counts[d.daily_status]++;
   const level = levelById(i.levels, i.stateEnd.level_id);
-  const perWeek = plannedPerWeek(level) ?? 0;
-  const nDays = dayDiff(lastDay, i.start) + 1;
-  const planned = Math.round((perWeek * nDays) / 7);
+  // Targets are the full week's. For a partial week, "needed so far" is how many must already be done for the
+  // target to stay reachable: strength needs a rest day between sessions (at most ceil(left/2) more), core at most one a day.
+  const daysLeft = Math.max(0, dayDiff(i.end, lastDay));
+  const planned = weeklyCount(level?.frequency?.strength_sessions_per_week, 0);
+  const strengthNeeded = Math.max(0, planned - Math.ceil(daysLeft / 2));
   const strengthDone = sessions.filter((s) => s.template === "strength_A" || s.template === "strength_B").length;
   const coreItems = (level?.items || []).filter((x) => x.block === "daily_core" && !x.optional).map((x) => x.item_key);
   const coreDays = days.filter((d) => coreItems.length && coreItems.every((k) => d.checklist.some((c) => c.item_key === k && c.done))).length;
-  const coreTarget = parseInt(String(level?.frequency?.core_days_per_week || "5"), 10) || 5;
-  const corePlanned = Math.round((coreTarget * nDays) / 7);
+  const corePlanned = weeklyCount(level?.frequency?.core_days_per_week, 5);
+  const coreNeeded = Math.max(0, corePlanned - daysLeft);
   const mornings = checkins.filter((c) => c.type === "morning"), evenings = checkins.filter((c) => c.type === "evening");
   const evals = i.evals;
   const incidents = checkins.filter((c) => evals[c.id]?.incident).length;
   const reds = checkins.filter((c) => evals[c.id]?.color === "red").length;
-  const adherenceParts = [planned ? strengthDone / planned : null, corePlanned ? coreDays / corePlanned : null].filter((x) => x !== null);
+  const adherenceParts = [strengthNeeded ? Math.min(1, strengthDone / strengthNeeded) : null, coreNeeded ? Math.min(1, coreDays / coreNeeded) : null].filter((x) => x !== null);
   const adherence = adherenceParts.length ? Math.round((100 * adherenceParts.reduce((a, b) => a + b, 0)) / adherenceParts.length) : 100;
   const gateRows = sessions.filter((s) => s.template === "gate_test").flatMap((s) => (s.gate_results || []).map((g) => ({ date: s.local_date, ...g, status: i.stateEnd.gate_tests?.[g.test_id]?.status || null })));
   const ctxCounts = {};
@@ -75,7 +93,8 @@ export function buildExport(i) {
     if (bl?.length) blocksByDate[d] = bl;
   }
   const posture = summarizePostureWeek(blocksByDate);
-  const missedN = Math.max(0, planned - strengthDone);
+  // Missed = sessions that can no longer be made up this week (all of the shortfall once the week is over).
+  const missedN = Math.max(0, strengthNeeded - strengthDone);
   const missedSaved = i.missedReasons?.[i.start];
   const missedIds = missedN && missedSaved?.reasons ? cleanMissed(missedSaved.reasons) : [];
   const summary = {
@@ -114,7 +133,7 @@ export function buildExport(i) {
     adherence_pct: adherence,
     relief: { kind: "unplanned_relief", ...reliefRangeSummary(i.days || {}, i.start, lastDay) },
   };
-  const attention = buildAttention({ ...i, checkins, sessions, log, summary, days, dayLogs: i.days, planned, strengthDone, corePlanned, coreDays, mornings, evenings });
+  const attention = buildAttention({ ...i, checkins, sessions, log, summary, days, dayLogs: i.days, planned, strengthDone, strengthNeeded, corePlanned, coreDays, coreNeeded, mornings, evenings });
   const stem = exportStem(i.start);
   const profile = pick(clone(i.profile), PROFILE_KEYS);
   const notes = [i.sport ? `Sport: ${i.sport}.` : "", i.userNotes || ""].filter(Boolean).join("\n");
@@ -194,7 +213,7 @@ function buildAttention(x) {
   if (x.summary.sharp_incidents >= 2) add("watch", "SHARP_INCIDENTS", `${x.summary.sharp_incidents} accidental sharp incidents this week.`);
   const poorSleep = x.mornings.filter((c) => x.evals[c.id]?.modifiers.includes("poor_sleep")).length;
   if (poorSleep >= 3) add("info", "POOR_SLEEP_PATTERN", `${poorSleep} nights with sleep blocking advancement.`);
-  if ((x.planned && x.strengthDone / x.planned < 0.7) || (x.corePlanned && x.coreDays / x.corePlanned < 0.7)) add("info", "LOW_ADHERENCE", `Strength ${x.strengthDone}/${x.planned}, core days ${x.coreDays}/${x.corePlanned}.`);
+  if ((x.strengthNeeded && x.strengthDone / x.strengthNeeded < 0.7) || (x.coreNeeded && x.coreDays / x.coreNeeded < 0.7)) add("info", "LOW_ADHERENCE", `Strength ${x.strengthDone}/${x.planned}, core days ${x.coreDays}/${x.corePlanned}.`);
   const missingMornings = x.days.filter((d) => !x.mornings.some((c) => c.local_date === d.local_date)).length;
   if (missingMornings >= 2) add("info", "MISSING_CHECKINS", `${missingMornings} days without a morning check-in.`);
   const applied = (x.patchLog || []).filter((p) => p.status === "applied" && p.applied_at && p.applied_at.slice(0, 10) >= x.start && p.applied_at.slice(0, 10) <= x.end);
@@ -364,7 +383,8 @@ export function dueExportWeek({ today, timeHM = "00:00", evening = "15:30", expo
   const current = weekStart(today);
   const finished = today === addDays(current, 6) && timeHM >= evening ? current : addDays(current, -7);
   const end = addDays(finished, 6);
-  if (exported === finished) return { due: false, start: finished, end };
+  // Exporting the finished week, or any later one, counts.
+  if (exported && exported >= finished) return { due: false, start: finished, end };
   if (hasWeekData && !hasWeekData(finished)) return { due: false, start: finished, end };
   return { due: true, start: finished, end };
 }

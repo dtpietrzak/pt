@@ -162,3 +162,50 @@ test("the weekly export ignores a stored profile body weight or sports list", as
   assert.deepEqual(out.json.profile.sports, ["soccer", "football"]);
   assert.match(out.markdown, /soccer \+ football/);
 });
+
+// ---- strength / core adherence in the weekly export
+function adherenceExport({ levelId = "L1", today, sessions = [], start = "2026-11-30", end = "2026-12-06" }) {
+  const state = initState(levels, levelId, { now: `${start}T07:00:00-06:00`, baselines: profile.baselines });
+  return buildExport({
+    start, end, today, now: `${today}T16:00:00-06:00`, appVersion: "test", config, levels, hashes,
+    profile, sport: "", stateStart: state, stateEnd: state, checkins: [], evals: {}, sessions, allSessions: sessions,
+    days: {}, daily: {}, decisionLog: [], patchLog: [], userNotes: "", agentBrief: brief,
+  }).json;
+}
+const strengthSession = (id, local_date, template = "strength_A") => ({
+  id, local_date, template, level_id: "L1", started_at: `${local_date}T17:00:00-06:00`, ended_at: `${local_date}T17:40:00-06:00`, items: [], status: "provisional",
+});
+
+test("export plans the full weekly strength target, and early in the week nothing is behind yet", () => {
+  const mon = adherenceExport({ today: "2026-11-30" });
+  assert.equal(mon.summary.strength_sessions_planned, 3, "Monday no longer rounds the target down to 0");
+  assert.equal(mon.attention.some((a) => a.code === "LOW_ADHERENCE"), false);
+  const tue = adherenceExport({ today: "2026-12-01" });
+  assert.equal(tue.summary.strength_sessions_planned, 3);
+  assert.equal(tue.attention.some((a) => a.code === "LOW_ADHERENCE"), false, "3 sessions still fit in the 5 days left");
+  assert.equal(tue.summary.adherence_pct, 100);
+});
+
+test("export flags low adherence once the strength target can no longer be reached, and on a finished short week", () => {
+  // Friday with none done: 2 days left fit only 1 more session, so 2 should already be done.
+  const fri = adherenceExport({ today: "2026-12-04" });
+  assert.ok(fri.attention.find((a) => a.code === "LOW_ADHERENCE" && /Strength 0\/3/.test(a.message)));
+  const done = adherenceExport({ today: "2026-12-07", sessions: [strengthSession("S1", "2026-11-30"), strengthSession("S2", "2026-12-02", "strength_B")] });
+  assert.equal(done.summary.strength_sessions_completed, 2);
+  assert.ok(done.attention.find((a) => a.code === "LOW_ADHERENCE" && /Strength 2\/3/.test(a.message)));
+});
+
+test("export reads a range frequency like \"2-3\" as its low end instead of NaN", () => {
+  const out = adherenceExport({ levelId: "L8", today: "2026-12-07", sessions: [strengthSession("S1", "2026-11-30"), strengthSession("S2", "2026-12-03", "strength_B")] });
+  assert.equal(out.summary.strength_sessions_planned, 2);
+  assert.ok(Number.isFinite(out.summary.adherence_pct));
+  assert.doesNotMatch(JSON.stringify(out.attention), /NaN/);
+});
+
+test("export counts a session synced twice only once", () => {
+  const s = strengthSession("S1", "2026-12-01");
+  const out = adherenceExport({ today: "2026-12-01", sessions: [s, { ...s }, { ...s, ended_at: "2026-12-01T17:45:00-06:00" }] });
+  assert.equal(out.summary.strength_sessions_completed, 1);
+  assert.equal(out.sessions.length, 1);
+  assert.equal(out.sessions[0].ended_at, "2026-12-01T17:45:00-06:00", "the latest-ended copy wins");
+});
