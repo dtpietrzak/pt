@@ -69,12 +69,14 @@ export function confirmSheet({ title, body, confirmLabel = "Confirm", cancelLabe
 }
 
 let toastT;
-export function toast(msg) {
+/** In-app notification. One element, so only the most recent toast ever shows (a new one replaces the old). */
+export function toast(msg, ms = 2600) {
   const t = $("#toast");
   t.textContent = msg;
   t.hidden = false;
+  t.classList.remove("pop"); void t.offsetWidth; t.classList.add("pop");
   clearTimeout(toastT);
-  toastT = setTimeout(() => { t.hidden = true; }, 2600);
+  toastT = setTimeout(() => { t.hidden = true; }, ms);
 }
 
 export function download(name, text, type) {

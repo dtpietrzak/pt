@@ -17,7 +17,7 @@ Data is saved on the device first (IndexedDB), so it works offline and before si
 | 1.6 | Work posture timer (Work tab) + R16 dose progression | **live** |
 | 2 | Four check-ins (morning, post-workout, evening, night), the green/yellow/orange/red rollup, due badges + reminders, a minimal workout log | **live** |
 | 3 | Status page (advance/hold/regress), level-up/regress/settle announcements, gate tests, red-flag screen, L6 equipment reconfirm | **live** |
-| 4 | Weekly export (JSON + markdown) and agent plan-patch import | **live** |
+| 4 | Export (last 14 days, JSON + markdown, per-day data only) and agent plan-patch import | **live** |
 
 `public/js/patch.js` and `public/js/export.js` are already written and tested, but no UI uses them yet (phase 4).
 
@@ -43,7 +43,7 @@ On the next load, the app picks up a changed seed by itself, as long as no agent
 
 ## Work timer (posture cycle)
 
-Work tab: **Start work mode** runs Stand 40 → Walk 2 → Sit 20 → Decompress 5, repeating (doses come from `public/data/posture-cycle.json` and `state.posture_cycle`). When a phase falls due the alarm rings (synth chime + notification) until you switch, snooze (5 min, max 2 per phase), tap **Sore early** (stand/sit only; logged and reorders the next phases), or skip. Quiet hours: work mode stops at work end (default 17:00 CT) with one decompress reminder; starting by hand outside work hours overrides that session.
+Work tab: **Start work mode** runs Stand 40 → Walk 2 → Sit 20 → Decompress 5, repeating (doses come from `public/data/posture-cycle.json` and `state.posture_cycle`). When a phase falls due the alarm rings (synth chime + in-app toast) until you switch, snooze (5 min, max 2 per phase), tap **Sore early** (stand/sit only; logged and reorders the next phases), or skip. Quiet hours: work mode stops at work end (default 17:00 CT) with one decompress reminder; starting by hand outside work hours overrides that session.
 
 - Time comes from stored wall-clock timestamps (`public/js/posture.js`, pure and tested), so reloads and background tabs don't drift. A worker drives a 1 Hz check so a hidden tab still alarms.
 - Work-timer state is the synced `kv/timer` record, so other devices see it. Alarms ring only on the device that started work mode unless Settings > Work timer > "Ring on every signed-in device" is on (stored in the `app` setting).
@@ -55,7 +55,7 @@ Work tab: **Start work mode** runs Stand 40 → Walk 2 → Sit 20 → Decompress
 
 - Today has a Check-ins card (morning, evening, night, plus a post-workout row after a workout) with a color dot per check-in and the day's rolled-up status. History (`#/history`, linked from that card) lists each day with its check-ins, sessions, reasons and the plan's decisions.
 - Forms are sliders, steppers and chips (`public/js/ui/checkins.js`); `public/js/checkins.js` builds schema-valid records and decides what is due (pure, tested). Evening pre-fills from the Work timer's log (`postureCheckinData()`), and the optional sitting block feeds R16.
-- Due times come from the profile `notify` settings (morning also waits for wake + 45 min). While the app is open it shows a badge on the Today tab and fires a local `Notification` once when a check-in becomes due (allow it with "Turn on reminders" on the card). There is no push server, so nothing fires while the app is closed.
+- Due times come from the profile `notify` settings (morning also waits for wake + 45 min). While the app is open it shows a badge on the Today tab and shows an in-app toast once when a check-in becomes due. There are no OS-level notifications and no push server, so nothing fires while the app is closed. Only the most recent toast shows.
 - Starting a workout (Today, Workout card) logs a session; finishing it opens the post-workout check-in. This is only the minimum needed to prompt that check-in. The full session runner and gate tests are phase 3.
 - Every save runs the engine (`public/js/pipeline.js`) and persists plan state, decision-log entries and each session's evaluation. A red check-in freezes the plan and shows a notice with guidance (no contact details); the only way out is "Symptoms resolved, or a clinician cleared me", which enters settle mode.
 - All of it goes through the synced store (`checkins`, `sessions`, `log`, `days`, `kv`), so it syncs like everything else. Those stores were already in the Firestore rules allow-list, so no rules change was needed.
@@ -68,10 +68,9 @@ Work tab: **Start work mode** runs Stand 40 → Walk 2 → Sit 20 → Decompress
 - **Red flags** (`#/red`, also linked from the check-in card and every Today): a self-screen with guidance only (see a clinician; saddle numbness or bladder/bowel changes means emergency care). "Pause my plan" uses the `red_report` manual event. A red check-in routes here too. No contact details anywhere.
 - **L6 entry**: before barbell work, Today asks you to reconfirm equipment (`kv.equip_confirmed`); workouts stay hidden until you do.
 
-## Weekly export and plan patches (phase 4)
+## Export and plan patches (phase 4)
 
-- **Export** (`#/export`, linked from Settings and from a Today card when a week is due): pick a Monday–Sunday week, add a note, and build a JSON file plus a markdown summary (`public/js/export.js`, tested). Downloads, copy to the clipboard, and (on mobile) the Web Share sheet are all available. The JSON includes posture-cycle hashes and sitting / stand / sit-block trends, and it validates against `weekly-export.schema.json`.
-- A reminder appears Sunday at your evening check-in time once that week has any check-ins or sessions, and stays until you download, copy or share it. The Settings tab gets a due badge too. There is no push server, so it only fires while the app is open.
+- **Export** (`#/export`, linked from Settings): available any time, always the last 14 days. Add a note and build a JSON file plus a markdown log with one section per day (`public/js/export.js`, tested). It shows entered and measured values only: no targets, adherence, status colours, flags or questions. Downloads, copy to the clipboard, and (on mobile) the Web Share sheet are all available. It validates against `weekly-export.schema.json`. There are no due reminders.
 - **Plan changes**: paste or upload an agent's `pt-plan-patch` JSON (markdown after the JSON is fine). The app validates the schema, the plan hashes, that every op applies cleanly, document invariants, and the safety rules. You see a before/after preview, why a rejected item failed, and a second confirmation when a safety review is required. Apply writes a snapshot, increments `plan_version`, migrates your progress, and syncs the patched plan (`docs.patched = true`) between devices. Discard stores the patch with the reason. You can undo the most recent applied patch from its snapshot; check-ins and sessions are kept.
 - **Restart at a level** (Settings) now stamps the new state and saves that level as `start_level`, and a stale write from another open device (for example the work timer) will not overwrite it.
 

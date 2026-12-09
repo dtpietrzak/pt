@@ -694,8 +694,6 @@
     "days",
     "sessions",
     "checkins",
-    "decision_log",
-    "attention",
     "agent_brief"
   ],
   "$defs": {
@@ -1344,6 +1342,12 @@
           "items": {
             "type": "string"
           }
+        },
+        "posture_blocks": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
         }
       },
       "additionalProperties": false,
@@ -1404,6 +1408,21 @@
               },
               "skipped": {
                 "type": "boolean"
+              },
+              "name": {
+                "type": "string"
+              },
+              "block": {
+                "type": "string"
+              },
+              "prescribed": {
+                "$ref": "#/$defs/Dose"
+              },
+              "prescribed_text": {
+                "type": "string"
+              },
+              "rest_s": {
+                "type": "number"
               }
             },
             "additionalProperties": false,

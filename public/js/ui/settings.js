@@ -4,8 +4,7 @@ import { DISCLAIMER } from "../defaults.js";
 import { isoLocal, clone } from "../util.js";
 import { activeUser, syncCardHtml, wireSyncCard } from "./account.js";
 import { $, esc, today, toast, download, confirmSheet } from "./dom.js";
-import { unlockAudio, playAlarm, dingNotify } from "../audio.js";
-import { exportCardHtml } from "./export.js";
+import { unlockAudio, playAlarm } from "../audio.js";
 
 const EQUIP_BOOL = [
   ["bands", "Resistance bands"], ["cable_stack", "Cable stack"], ["barbell", "Barbell"], ["rack_with_safeties", "Rack with safeties"],
@@ -92,21 +91,19 @@ export function renderSettings(ctx, main) {
     <p class="muted small">Resets rungs and progress. Your checklist history is kept.</p>
     </div>
   </section>
-  <section class="card" id="export-slot"></section>
   <section class="card"><div class="card-head"><h3>Data</h3></div>
     <div class="card-body">
     <p class="small">Plan v${ctx.docs.levels.plan_version ?? 1} · ${ctx.docs.levels.levels.length} levels · ${ctx.docs.exercises.exercises.length} exercises · ${ctx.docs.tests.tests.length} gate tests</p>
     <p class="muted small">${activeUser()
       ? "Saved on this device first so it works offline, and synced automatically to your private database."
       : "Saved on this device only. Sign in above to sync across devices."}</p>
-    <p><a class="btn" href="#/export">Weekly export &amp; plan changes</a></p>
+    <p><a class="btn" href="#/export">Export &amp; plan changes</a></p>
     <button class="btn" id="backup" type="button">Download backup (JSON)</button>
     <button class="btn danger" id="wipe" type="button">Erase this device's data</button>
     </div>
   </section>
   <p class="disclaimer pad">${esc(DISCLAIMER)}</p>`;
 
-  exportCardHtml(ctx).then((html) => { const slot = $("#export-slot", main); if (slot) slot.outerHTML = html || ""; }).catch(() => {});
   wireSyncCard(ctx, main);
 
   $("#settings", main).onsubmit = (ev) => saveSettings(ctx, ev);
@@ -117,7 +114,7 @@ export function renderSettings(ctx, main) {
       await unlockAudio();
       const ok = await playAlarm("walk");
       if (!ok) toast("Couldn't play the sound. Tap Test sound again.");
-      dingNotify("Test sound", "This is the timer ding.");
+      toast("Test sound · This is the timer ding.");
       return;
     }
     if (e.target.closest("#restart")) {

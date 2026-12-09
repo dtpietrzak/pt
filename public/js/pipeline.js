@@ -162,7 +162,7 @@ export async function gatherExport(store, docs, profile, {
   const sport = SPORTS.join(" + ");
   const exportProfile = profile ? { ...profile, body_weight_lb: BODY_WEIGHT_LB, sports: SPORTS.slice() } : profile;
   return buildExport({
-    start, end, today, now: isoLocal(now), appVersion, config: docs.config, levels: docs.levels, hashes,
+    start, end, today, now: isoLocal(now), appVersion, config: docs.config, levels: docs.levels, exercises: docs.exercises, hashes,
     profile: exportProfile, sport, stateStart, stateEnd, checkins, evals: r.evals, sessions, allSessions: sessions,
     days: dayMap, daily: r.daily, postureBlocks, missedReasons, decisionLog, patchLog, userNotes, agentBrief,
   });

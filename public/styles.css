@@ -1037,6 +1037,8 @@ details.lvl summary { cursor: pointer; }
   font-size: 14px;
   max-width: 90vw;
 }
+.toast.pop { animation: toast-pop .18s ease-out; }
+@keyframes toast-pop { from { opacity: 0; transform: translate(-50%, 8px); } to { opacity: 1; transform: translate(-50%, 0); } }
 
 /* ---------------------------------------------------------------- check-ins (Phase 2) */
 .pill { display: inline-block; font-size: 12px; font-weight: 800; padding: 3px 10px; border-radius: 99px; background: var(--bg); color: var(--muted); white-space: nowrap; }

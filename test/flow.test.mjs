@@ -54,7 +54,7 @@ test("a clean week advances strength items and exports a valid document", async 
   });
   const v = validate(S("weekly-export"), out.json);
   assert.deepEqual(v.errors, []);
-  assert.match(out.markdown, /## Status snapshot/);
+  assert.match(out.markdown, /## 2026-11-30/);
   assert.equal(out.stem, "pt-export-2026-W49");
 });
 

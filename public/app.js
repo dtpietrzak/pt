@@ -15,7 +15,7 @@ import { renderPlan } from "./js/ui/plan.js";
 import { renderSettings } from "./js/ui/settings.js";
 import { renderHistory, refreshEngine, startReminders } from "./js/ui/checkins.js";
 import { renderStatus, renderRed, maybeShowDecisions } from "./js/ui/status.js";
-import { renderExport, exportDueInfo, markSettingsDue } from "./js/ui/export.js";
+import { renderExport } from "./js/ui/export.js";
 import { wireExerciseTimerChip } from "./js/ui/exercise-timer.js";
 
 const PAGES = { today: "Today", work: "Work", plan: "Plan", settings: "Settings", history: "History", status: "Status", red: "Red flags", export: "Export" };
@@ -65,7 +65,7 @@ function render() {
   renderAccount(ctx);
   document.querySelectorAll(".nav a").forEach((a) => a.classList.toggle("on", a.dataset.page === (["history", "status", "red"].includes(r) ? "today" : r === "export" ? "settings" : r)));
   $(".nav").hidden = false;
-  Promise.resolve(VIEWS[r](ctx, main)).then(() => maybeShowDecisions(ctx)).then(() => exportDueInfo(ctx).then((i) => markSettingsDue(i.due)).catch(() => {})).catch((e) => console.warn("View failed:", e));
+  Promise.resolve(VIEWS[r](ctx, main)).then(() => maybeShowDecisions(ctx)).catch((e) => console.warn("View failed:", e));
 }
 
 // Another device changed something: re-read IndexedDB and re-render (never while typing or in a sheet).

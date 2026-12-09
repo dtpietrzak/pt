@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { buildExport, extractPatch, dueExportWeek, exportStem, weekRange } from "../public/js/export.js";
+import { buildExport, extractPatch, exportStem, weekRange } from "../public/js/export.js";
 import { validatePatch } from "../public/js/patch.js";
 import { gatherExport, applyPlanPatch, revertPlanPatch, rejectPlanPatch, writeState } from "../public/js/pipeline.js";
 import { validate } from "../public/js/schema.js";
@@ -28,20 +28,6 @@ function memStore() {
     async kvGet(k) { return m.kv.get(k); }, async kvSet(k, v) { m.kv.set(k, structuredClone(v)); },
   };
 }
-
-test("dueExportWeek is Sunday evening of the finishing week, and stays due until marked", () => {
-  const r = dueExportWeek({ today: "2026-11-29", timeHM: "15:30", evening: "15:30" });
-  assert.equal(r.due, true);
-  assert.equal(r.start, "2026-11-23");
-  assert.equal(r.end, "2026-11-29");
-  const early = dueExportWeek({ today: "2026-11-29", timeHM: "12:00", evening: "15:30" });
-  assert.equal(early.start, "2026-11-16", "before Sunday evening, last complete week is due");
-  const mid = dueExportWeek({ today: "2026-11-25", timeHM: "16:00", evening: "15:30", exported: "2026-11-16" });
-  assert.equal(mid.due, false);
-  const still = dueExportWeek({ today: "2026-11-30", timeHM: "08:00", evening: "15:30" });
-  assert.equal(still.start, "2026-11-23");
-  assert.equal(still.due, true);
-});
 
 test("extractPatch reads plain JSON, a fenced block, and JSON followed by markdown", () => {
   const raw = JSON.stringify(example);
@@ -81,7 +67,7 @@ test("buildExport includes posture hashes, sports, and sitting / block trends", 
   assert.deepEqual(out.json.summary.trend.first_sitting_pressure_min, [18]);
   assert.deepEqual(out.json.summary.trend.stand_block_min, [40]);
   assert.deepEqual(out.json.summary.trend.sit_block_min, [20]);
-  assert.match(out.markdown, /sitting first pressure min/);
+  assert.match(out.markdown, /sitting first pressure/);
   assert.equal(out.stem, exportStem(start));
   assert.equal(weekRange(start).end, "2026-11-29");
 });
@@ -103,7 +89,7 @@ test("gatherExport, apply the example patch, and revert it", async () => {
   assert.ok(built.json.meta.posture_cycle_sha256);
   assert.equal(built.json.checkins.length, 1);
   assert.deepEqual(built.json.summary.trend.woke_from_pain_count, [0]);
-  assert.match(built.markdown, /soreness when flipping over/);
+  assert.match(built.markdown, /sore flipping over at night 0/);
 
   const beforeItems = docs.levels.levels.find((l) => l.id === "L2").items.length;
   const applied = await applyPlanPatch(store, docs, profile, example, schemas);
@@ -164,7 +150,7 @@ test("the weekly export ignores a stored profile body weight or sports list", as
 });
 
 // ---- strength / core adherence in the weekly export
-function adherenceExport({ levelId = "L1", today, sessions = [], start = "2026-11-30", end = "2026-12-06" }) {
+function rangeExport({ levelId = "L1", today, sessions = [], start = "2026-11-30", end = "2026-12-06" }) {
   const state = initState(levels, levelId, { now: `${start}T07:00:00-06:00`, baselines: profile.baselines });
   return buildExport({
     start, end, today, now: `${today}T16:00:00-06:00`, appVersion: "test", config, levels, hashes,
@@ -176,36 +162,40 @@ const strengthSession = (id, local_date, template = "strength_A") => ({
   id, local_date, template, level_id: "L1", started_at: `${local_date}T17:00:00-06:00`, ended_at: `${local_date}T17:40:00-06:00`, items: [], status: "provisional",
 });
 
-test("export plans the full weekly strength target, and early in the week nothing is behind yet", () => {
-  const mon = adherenceExport({ today: "2026-11-30" });
-  assert.equal(mon.summary.strength_sessions_planned, 3, "Monday no longer rounds the target down to 0");
-  assert.equal(mon.attention.some((a) => a.code === "LOW_ADHERENCE"), false);
-  const tue = adherenceExport({ today: "2026-12-01" });
-  assert.equal(tue.summary.strength_sessions_planned, 3);
-  assert.equal(tue.attention.some((a) => a.code === "LOW_ADHERENCE"), false, "3 sessions still fit in the 5 days left");
-  assert.equal(tue.summary.adherence_pct, 100);
-});
-
-test("export flags low adherence once the strength target can no longer be reached, and on a finished short week", () => {
-  // Friday with none done: 2 days left fit only 1 more session, so 2 should already be done.
-  const fri = adherenceExport({ today: "2026-12-04" });
-  assert.ok(fri.attention.find((a) => a.code === "LOW_ADHERENCE" && /Strength 0\/3/.test(a.message)));
-  const done = adherenceExport({ today: "2026-12-07", sessions: [strengthSession("S1", "2026-11-30"), strengthSession("S2", "2026-12-02", "strength_B")] });
-  assert.equal(done.summary.strength_sessions_completed, 2);
-  assert.ok(done.attention.find((a) => a.code === "LOW_ADHERENCE" && /Strength 2\/3/.test(a.message)));
-});
-
-test("export reads a range frequency like \"2-3\" as its low end instead of NaN", () => {
-  const out = adherenceExport({ levelId: "L8", today: "2026-12-07", sessions: [strengthSession("S1", "2026-11-30"), strengthSession("S2", "2026-12-03", "strength_B")] });
-  assert.equal(out.summary.strength_sessions_planned, 2);
-  assert.ok(Number.isFinite(out.summary.adherence_pct));
-  assert.doesNotMatch(JSON.stringify(out.attention), /NaN/);
+test("export carries no targets, verdicts or status colours, in JSON or markdown", () => {
+  const out = buildExport({
+    start: "2026-11-30", end: "2026-12-06", today: "2026-12-06", now: "2026-12-06T16:00:00-06:00", appVersion: "test", config, levels, hashes,
+    profile, sport: "", stateStart: initState(levels, "L1", { now: "2026-11-30T07:00:00-06:00", baselines: profile.baselines }), stateEnd: initState(levels, "L1", { now: "2026-11-30T07:00:00-06:00", baselines: profile.baselines }),
+    checkins: [], evals: {}, sessions: [strengthSession("S1", "2026-11-30")], allSessions: [], days: {}, daily: { "2026-11-30": { color: "green", reasons: ["x"] } }, decisionLog: [], patchLog: [], userNotes: "", agentBrief: brief,
+  });
+  const text = JSON.stringify(out.json) + out.markdown;
+  for (const k of ["attention", "adherence", "strength_sessions_planned", "strength_sessions_missed", "daily_status", "final_color", "\"clean\"", "decision_log"]) assert.equal(text.includes(k), false, k);
+  assert.doesNotMatch(out.markdown, /target|adherence|green|yellow|orange|Questions for the agent/i);
+  assert.match(out.markdown, /## 2026-11-30/);
+  assert.match(out.markdown, /## 2026-12-06/);
 });
 
 test("export counts a session synced twice only once", () => {
   const s = strengthSession("S1", "2026-12-01");
-  const out = adherenceExport({ today: "2026-12-01", sessions: [s, { ...s }, { ...s, ended_at: "2026-12-01T17:45:00-06:00" }] });
-  assert.equal(out.summary.strength_sessions_completed, 1);
+  const out = rangeExport({ today: "2026-12-01", sessions: [s, { ...s }, { ...s, ended_at: "2026-12-01T17:45:00-06:00" }] });
   assert.equal(out.sessions.length, 1);
   assert.equal(out.sessions[0].ended_at, "2026-12-01T17:45:00-06:00", "the latest-ended copy wins");
+});
+
+test("export spells out each session item's prescribed dose, rest and completion, and session times", () => {
+  const lv = levels.levels.find((l) => l.id === "L1");
+  const item = lv.items.find((x) => x.block.startsWith("strength") || x.block === "daily_core");
+  const st = initState(levels, "L1", { now: "2026-12-01T07:00:00-06:00", baselines: profile.baselines });
+  const sess = { id: "S1", local_date: "2026-12-01", template: "strength_A", level_id: "L1", started_at: "2026-12-01T17:00:00-06:00", ended_at: "2026-12-01T17:40:00-06:00", status: "provisional",
+    items: [{ item_key: item.item_key, prescribed_rung: item.start_rung, completed: true }, { item_key: lv.items[0].item_key, prescribed_rung: 0, completed: false, skipped: true }] };
+  const out = buildExport({
+    start: "2026-12-01", end: "2026-12-01", today: "2026-12-01", now: "2026-12-01T18:00:00-06:00", appVersion: "test", config, levels, exercises, hashes,
+    profile, sport: "", stateStart: st, stateEnd: st, checkins: [], evals: {}, sessions: [sess], allSessions: [sess], days: {}, daily: {}, userNotes: "", agentBrief: brief,
+  });
+  assert.deepEqual(validate(S("weekly-export"), out.json).errors, []);
+  const it = out.json.sessions[0].items[0];
+  assert.ok(it.name && it.prescribed && it.prescribed_text);
+  assert.match(out.markdown, /17:00–17:40 \(40 min\)/);
+  assert.match(out.markdown, new RegExp(`prescribed ${it.prescribed_text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}.*completed`));
+  assert.match(out.markdown, /skipped/);
 });

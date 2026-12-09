@@ -1,13 +1,13 @@
 // Weekly export for agents (data-model.md section 6): JSON + markdown. Pure.
 import { addDays, isoWeek, weekStart, dayDiff, clone } from "./util.js";
 import { exportState, standingRatio, levelById } from "./engine.js";
+import { formatDose } from "./dose.js";
 import { reliefRangeSummary, reliefLabel } from "./relief.js";
-import { summarizePostureWeek, OVERRUN_PCT } from "./posture-summary.js";
+import { summarizePostureWeek } from "./posture-summary.js";
 import { painContextLabel } from "./checkins.js";
-import { missedLabel, cleanMissed } from "./adherence.js";
 
 const SESSION_MODS = new Set(["poor_sleep", "illness", "unusual_load", "missing_morning_checkin", "pause_mode", "easy_dose"]);
-const SESSION_KEYS = ["id", "local_date", "started_at", "ended_at", "template", "level_id", "items", "gate_test_ids", "gate_results", "post_workout_checkin_id", "status", "tests", "final_color", "clean", "modifiers", "probation"];
+const SESSION_KEYS = ["id", "local_date", "started_at", "ended_at", "template", "level_id", "items", "gate_test_ids", "gate_results", "post_workout_checkin_id", "status", "tests", "modifiers", "probation"];
 const PROFILE_KEYS = ["name", "timezone", "body_weight_lb", "sports", "equipment", "baselines", "notify", "settings"];
 /** A weekly frequency as a whole count: a number, or the low end of a range string like "2-3" or "5-6". */
 export function weeklyCount(v, fallback = 0) {
@@ -49,6 +49,20 @@ export function buildExport(i) {
     const d = pick(clone(s), SESSION_KEYS);
     if (d.modifiers) d.modifiers = d.modifiers.filter((m) => SESSION_MODS.has(m));
     if (d.status === "pending") d.status = "provisional";
+    // Spell out what was prescribed for each item (the rung stored on the session), so the log is self-contained.
+    const lv = levelById(i.levels, s.level_id);
+    d.items = (d.items || []).map((it) => {
+      const def = lv?.items.find((x) => x.item_key === it.item_key);
+      const dose = def?.rungs?.[it.prescribed_rung];
+      const ex = i.exercises?.exercises?.find((e) => e.id === def?.exercise_id);
+      return {
+        ...it,
+        ...(ex?.name ? { name: ex.name } : {}),
+        ...(def?.block ? { block: def.block } : {}),
+        ...(dose ? { prescribed: dose, prescribed_text: formatDose(dose, def, i.profile) } : {}),
+        ...(def?.rest_s ? { rest_s: def.rest_s } : {}),
+      };
+    });
     return d;
   });
   const days = [];
@@ -59,32 +73,10 @@ export function buildExport(i) {
     const doc = { local_date: d, level_id: log.level_id || i.stateEnd.level_id, checklist: log.checklist || [] };
     const walk = Math.max(log.walk_min ?? 0, ev?.data?.walk_min ?? 0);
     if (walk) doc.walk_min = walk;
-    if (st?.color) { doc.daily_status = st.color; doc.daily_status_reasons = st.reasons; }
     days.push(doc);
   }
-  const log = i.decisionLog.filter((e) => inWeek(e.ts.slice(0, 10))).map((e) => pick(e, ["id", "ts", "rule_id", "outcome", "color", "session_id", "checkin_ids", "changes", "message"]));
-  const counts = { green: 0, yellow: 0, orange: 0, red: 0 };
-  for (const d of days) if (d.daily_status) counts[d.daily_status]++;
-  const level = levelById(i.levels, i.stateEnd.level_id);
-  // Targets are the full week's. For a partial week, "needed so far" is how many must already be done for the
-  // target to stay reachable: strength needs a rest day between sessions (at most ceil(left/2) more), core at most one a day.
-  const daysLeft = Math.max(0, dayDiff(i.end, lastDay));
-  const planned = weeklyCount(level?.frequency?.strength_sessions_per_week, 0);
-  const strengthNeeded = Math.max(0, planned - Math.ceil(daysLeft / 2));
-  const strengthDone = sessions.filter((s) => s.template === "strength_A" || s.template === "strength_B").length;
-  const coreItems = (level?.items || []).filter((x) => x.block === "daily_core" && !x.optional).map((x) => x.item_key);
-  const coreDays = days.filter((d) => coreItems.length && coreItems.every((k) => d.checklist.some((c) => c.item_key === k && c.done))).length;
-  const corePlanned = weeklyCount(level?.frequency?.core_days_per_week, 5);
-  const coreNeeded = Math.max(0, corePlanned - daysLeft);
   const mornings = checkins.filter((c) => c.type === "morning"), evenings = checkins.filter((c) => c.type === "evening");
-  const evals = i.evals;
-  const incidents = checkins.filter((c) => evals[c.id]?.incident).length;
-  const reds = checkins.filter((c) => evals[c.id]?.color === "red").length;
-  const adherenceParts = [strengthNeeded ? Math.min(1, strengthDone / strengthNeeded) : null, coreNeeded ? Math.min(1, coreDays / coreNeeded) : null].filter((x) => x !== null);
-  const adherence = adherenceParts.length ? Math.round((100 * adherenceParts.reduce((a, b) => a + b, 0)) / adherenceParts.length) : 100;
   const gateRows = sessions.filter((s) => s.template === "gate_test").flatMap((s) => (s.gate_results || []).map((g) => ({ date: s.local_date, ...g, status: i.stateEnd.gate_tests?.[g.test_id]?.status || null })));
-  const ctxCounts = {};
-  for (const c of checkins) for (const k of c.data?.pain_context || []) ctxCounts[k] = (ctxCounts[k] || 0) + 1;
   const blocksByDate = {};
   for (let d = i.start; d <= lastDay; d = addDays(d, 1)) {
     const fromLog = i.postureBlocks?.[d];
@@ -92,25 +84,10 @@ export function buildExport(i) {
     const bl = fromLog?.length ? fromLog : ev?.data.posture_cycle.actual_blocks;
     if (bl?.length) blocksByDate[d] = bl;
   }
+  for (const d of days) if (blocksByDate[d.local_date]) d.posture_blocks = blocksByDate[d.local_date];
   const posture = summarizePostureWeek(blocksByDate);
-  // Missed = sessions that can no longer be made up this week (all of the shortfall once the week is over).
-  const missedN = Math.max(0, strengthNeeded - strengthDone);
-  const missedSaved = i.missedReasons?.[i.start];
-  const missedIds = missedN && missedSaved?.reasons ? cleanMissed(missedSaved.reasons) : [];
   const summary = {
     level_start: i.stateStart.level_id, level_end: i.stateEnd.level_id,
-    strength_sessions_planned: planned, strength_sessions_completed: strengthDone,
-    strength_sessions_missed: missedN,
-    ...(missedIds.length ? { missed_session_reasons: missedIds } : {}),
-    core_days_done: coreDays,
-    walk_minutes_total: days.reduce((a, d) => a + (d.walk_min || 0), 0),
-    daily_status_counts: counts,
-    clean_sessions: sessions.filter((s) => s.clean).length,
-    advances: log.filter((e) => e.outcome === "advance").length,
-    holds: log.filter((e) => e.outcome === "hold").length,
-    regress_steps: log.filter((e) => e.outcome === "regress_step").length,
-    regress_levels: log.filter((e) => e.outcome === "regress_level").length,
-    sharp_incidents: incidents, red_flag_events: reds,
     trend: {
       morning_stiffness_min: mornings.filter((c) => typeof c.data.stiffness_min === "number").map((c) => c.data.stiffness_min),
       morning_pain: mornings.map((c) => c.data.pain_on_waking),
@@ -127,13 +104,10 @@ export function buildExport(i) {
       first_pressure_h: evenings.map((c) => pressureStatus(c.data.standing?.first_pressure_h, c.data.standing)),
       first_sitting_pressure_min: evenings.map((c) => pressureStatus(c.data.sitting?.first_pressure_min, c.data.sitting)),
     },
-    ...(Object.keys(ctxCounts).length ? { pain_context_counts: ctxCounts } : {}),
     ...(posture ? { posture_cycle: posture } : {}),
     gate_tests: gateRows,
-    adherence_pct: adherence,
     relief: { kind: "unplanned_relief", ...reliefRangeSummary(i.days || {}, i.start, lastDay) },
   };
-  const attention = buildAttention({ ...i, checkins, sessions, log, summary, days, dayLogs: i.days, planned, strengthDone, strengthNeeded, corePlanned, coreDays, coreNeeded, mornings, evenings });
   const stem = exportStem(i.start);
   const profile = pick(clone(i.profile), PROFILE_KEYS);
   const notes = [i.sport ? `Sport: ${i.sport}.` : "", i.userNotes || ""].filter(Boolean).join("\n");
@@ -151,7 +125,7 @@ export function buildExport(i) {
     },
     profile,
     state_start: exportState(i.stateStart), state_end: exportState(i.stateEnd),
-    summary, days, sessions, checkins: clone(checkins), decision_log: log, attention,
+    summary, days, sessions, checkins: clone(checkins),
     user_notes: notes, markdown_summary_file: `${stem}.md`,
     agent_brief: i.agentBrief,
   };
@@ -184,150 +158,57 @@ const pressureStatus = (v, o) => (typeof v === "number" && Number.isFinite(v) ? 
 /** One trend entry as text: a number, "no pressure" for censored, "not recorded" for nothing. */
 export const trendCell = (v, status) => (status === "censored" ? "no pressure" : v === null || v === undefined ? "not recorded" : String(v));
 
-function buildAttention(x) {
-  const a = [];
-  const add = (severity, code, message, refs) => a.push({ severity, code, message, ...(refs?.length ? { refs } : {}) });
-  if (x.summary.red_flag_events) add("action", "RED_FLAG_EVENT", `${x.summary.red_flag_events} red result(s) this week. David should see a clinician.`, x.checkins.filter((c) => x.evals[c.id]?.color === "red").map((c) => c.id));
-  if (x.stateEnd.clinician_recommended) add("action", "CLINICIAN_RECOMMENDED", "The engine recommends checking with the physician.");
-  if (x.summary.regress_levels) add("action", "LEVEL_REGRESSED", `Level regression this week (${x.summary.level_start} → ${x.summary.level_end}).`);
-  const oranges = x.log.filter((e) => e.color === "orange" && (e.rule_id === "R2" || e.rule_id === "R3"));
-  if (oranges.length) add("watch", "ORANGE_EVENT", `Orange events: ${oranges.map((e) => `${e.ts.slice(0, 10)}${e.changes?.length ? ` (${e.changes.map((c) => c.item_key).join(", ")})` : ""}`).join("; ")}.`, oranges.map((e) => e.id));
-  if (x.stateEnd.lock?.easy_dose) add("watch", "EASY_DOSE_LOCK", "Easy-dose lock is active (3 clean sessions needed to advance).");
-  if (x.stateEnd.gate_pending) add("info", "GATE_PENDING", `${x.stateEnd.level_id} criteria met except gate tests.`);
-  const failed = Object.entries(x.stateEnd.gate_tests || {}).filter(([, g]) => g.status === "fail").map(([k]) => k);
-  if (failed.length) add("watch", "TEST_FAILED", `Failed or unconfirmed gate tests: ${failed.join(", ")}.`);
-  const stalled = stalledItems(x);
-  if (stalled.length) add("info", "STALLED_ITEM", `Same rung through 6+ exposures: ${stalled.join(", ")}.`);
-  const st = x.summary.trend.morning_stiffness_min;
-  if (risingRun(st, 3)) add("watch", "STIFFNESS_TRENDING_UP", `Morning stiffness rising over 3+ mornings: ${st.join(", ")} min.`);
-  const fp = x.summary.trend.first_pressure_h.filter((v) => v !== null);
-  if (risingRun(fp.map((v) => -v), 3)) add("watch", "STANDING_TRENDING_DOWN", `First-pressure hours falling over 3+ evenings: ${fp.join(", ")} h.`);
-  const flagNotes = [];
-  for (let d = x.start; d <= (x.end < x.today ? x.end : x.today); d = addDays(d, 1)) {
-    for (const f of (x.dayLogs?.[d]?.pain_flags || [])) {
-      const who = f.item_key || f.session_key || "workout";
-      flagNotes.push(`${d} ${who}: pain flagged`);
-    }
-  }
-  if (flagNotes.length) add("watch", "PAIN_FLAGS", `Unexpected pain flags: ${flagNotes.join("; ")}.`);
-  if (x.summary.sharp_incidents >= 2) add("watch", "SHARP_INCIDENTS", `${x.summary.sharp_incidents} accidental sharp incidents this week.`);
-  const poorSleep = x.mornings.filter((c) => x.evals[c.id]?.modifiers.includes("poor_sleep")).length;
-  if (poorSleep >= 3) add("info", "POOR_SLEEP_PATTERN", `${poorSleep} nights with sleep blocking advancement.`);
-  if ((x.strengthNeeded && x.strengthDone / x.strengthNeeded < 0.7) || (x.coreNeeded && x.coreDays / x.coreNeeded < 0.7)) add("info", "LOW_ADHERENCE", `Strength ${x.strengthDone}/${x.planned}, core days ${x.coreDays}/${x.corePlanned}.`);
-  const missingMornings = x.days.filter((d) => !x.mornings.some((c) => c.local_date === d.local_date)).length;
-  if (missingMornings >= 2) add("info", "MISSING_CHECKINS", `${missingMornings} days without a morning check-in.`);
-  const applied = (x.patchLog || []).filter((p) => p.status === "applied" && p.applied_at && p.applied_at.slice(0, 10) >= x.start && p.applied_at.slice(0, 10) <= x.end);
-  if (applied.length) add("info", "PLAN_PATCH_APPLIED", `Patches applied: ${applied.map((p) => p.patch_id).join(", ")}.`, applied.map((p) => p.patch_id));
-  return a;
-}
-function risingRun(xs, n) {
-  let run = 1;
-  for (let k = 1; k < xs.length; k++) { run = xs[k] > xs[k - 1] ? run + 1 : 1; if (run >= n) return true; }
-  return false;
-}
-function stalledItems(x) {
-  // Count exposures (sessions in which the item was done) since the item's rung last changed.
-  const out = [];
-  const st = x.stateEnd.item_state || {};
-  for (const [k, v] of Object.entries(st)) {
-    const lvl = levelById(x.levels, x.stateEnd.level_id);
-    const it = lvl?.items.find((i) => i.item_key === k);
-    if (!it || v.rung >= it.target_rung) continue;
-    const done = x.allSessions.filter((s) => s.items.some((i) => i.item_key === k && i.prescribed_rung === v.rung && i.completed !== false)).length;
-    if (done >= 6) out.push(k);
-  }
-  return out;
-}
+const NR = "not recorded";
+const num = (v) => (typeof v === "number" && Number.isFinite(v) ? String(v) : NR);
+const PHASE = { stand: "Stand", walk: "Walk", sit: "Sit", decompress: "Decompress" };
+const pressure = (o, key, unit) => (typeof o?.[key] === "number" ? `${o[key]} ${unit}` : o && (o.censored === true || o[key] === null) ? "no pressure" : NR);
 
-const cell = (s) => String(s ?? "-").replace(/\|/g, "/").replace(/\n/g, " ");
+/** Plain per-day record. No targets, verdicts or status colours: only what was entered or measured. */
 export function renderMarkdown(x, i) {
-  const s = x.summary, e = x.state_end;
+  const e = x.state_end;
   const L = [];
-  L.push(`# PT weekly summary: ${x.meta.week_start} to ${x.meta.week_end}`, "");
-  L.push("> Self-management log, not medical advice. Generated by pt.davidp.dev.", "");
-  L.push("## Status snapshot", "");
-  L.push(`- Level: **${s.level_start}** at start, **${s.level_end}** at end · mode: ${e.mode} · plan v${x.meta.plan_version}`);
-  L.push(`- Daily statuses: green ${s.daily_status_counts.green}, yellow ${s.daily_status_counts.yellow}, orange ${s.daily_status_counts.orange}, red ${s.daily_status_counts.red}`);
-  L.push(`- Strength sessions: ${s.strength_sessions_completed} of ${s.strength_sessions_planned}${s.strength_sessions_missed ? ` (missed ${s.strength_sessions_missed}: ${s.missed_session_reasons?.length ? s.missed_session_reasons.map(missedLabel).join(", ") : "reason not recorded"})` : ""} · clean: ${s.clean_sessions} · core days: ${s.core_days_done} · walking: ${s.walk_minutes_total} min · adherence ${s.adherence_pct}%`);
-  const ob = s.observations || {}, st = s.trend_status || {};
-  const nOf = (k) => (ob[k] ? ` (n=${ob[k].recorded}${ob[k].censored ? ` + ${ob[k].censored} no pressure` : ""} of ${ob[k].of})` : "");
-  const list = (arr, k) => `[${(arr || []).map((v, n) => trendCell(v, st[k]?.[n] === "no_pressure" ? "censored" : st[k]?.[n])).join(", ")}]`;
-  L.push("- Trends. \"not recorded\" means nothing was entered (never 0); n is how many readings sit behind each one:");
-  L.push(`  - morning stiffness min${nOf("morning_stiffness_min")}: ${list(s.trend.morning_stiffness_min)}`);
-  L.push(`  - morning pain on waking${nOf("morning_pain")}: ${list(s.trend.morning_pain)}`);
-  L.push(`  - soreness when flipping over at night${nOf("woke_from_pain_count")}: ${list(s.trend.woke_from_pain_count)}`);
-  L.push(`  - evening pain peak${nOf("evening_pain_peak")}: ${list(s.trend.evening_pain_peak)}`);
-  L.push(`  - standing first pressure h${nOf("first_pressure_h")}: ${list(s.trend.first_pressure_h, "first_pressure_h")}`);
-  if ((s.trend.first_sitting_pressure_min || []).some((v) => v != null) || ob.first_sitting_pressure_min?.censored)
-    L.push(`  - sitting first pressure min${nOf("first_sitting_pressure_min")}: ${list(s.trend.first_sitting_pressure_min, "first_sitting_pressure_min")}`);
-  if ((s.trend.stand_block_min || []).length || (s.trend.sit_block_min || []).length)
-    L.push(`  - prescribed block min: stand [${(s.trend.stand_block_min || []).join(", ")}] · sit [${(s.trend.sit_block_min || []).join(", ")}]`);
+  L.push(`# PT log: ${x.meta.week_start} to ${x.meta.week_end}`, "");
+  L.push("> Self-management log, not medical advice. Generated by pt.davidp.dev. Values are as entered; \"not recorded\" means nothing was entered (never 0).", "");
+  L.push(`- Level: ${x.summary.level_start} at start, ${x.summary.level_end} at end · mode: ${e.mode} · plan v${x.meta.plan_version}`);
   L.push(`- Baselines: stiffness ${e.baselines.stiffness_min} min, standing ${e.baselines.standing_h} h, sitting ${e.baselines.sitting_min ?? "-"} min, rest pain ${e.baselines.pain_rest ?? "-"}`);
-  L.push(`- Lock: ${e.lock.easy_dose ? "easy-dose lock ON" : "off"} · clean streak ${e.level_clean_streak} · gate pending: ${e.gate_pending ? "yes" : "no"}${e.clinician_recommended ? " · **clinician recommended**" : ""}`);
   if (i.sport) L.push(`- Sport goal: ${i.sport}`);
-  L.push("", "## Decisions this week", "");
-  if (x.decision_log.length) {
-    L.push("| When | Rule | Outcome | Color | What happened |", "| --- | --- | --- | --- | --- |");
-    for (const d of x.decision_log) L.push(`| ${d.ts.slice(0, 10)} | ${d.rule_id} | ${d.outcome} | ${d.color || "-"} | ${cell(d.message)} |`);
-  } else L.push("No engine decisions this week.");
-  L.push("", "## Sessions", "");
-  if (x.sessions.length) {
-    L.push("| Date | Template | Exercise | Recovery | Functional | Final | Clean |", "| --- | --- | --- | --- | --- | --- | --- |");
-    for (const ss of x.sessions) L.push(`| ${ss.local_date} | ${ss.template} | ${ss.tests?.exercise || "-"} | ${ss.tests?.recovery || "-"} | ${ss.tests?.functional || "-"} | ${ss.final_color || ss.status} | ${ss.clean ? "yes" : "no"} |`);
-  } else L.push("No sessions this week.");
-  L.push("", "## Day by day", "", "| Date | Status | Walk min | Checklist done | Why |", "| --- | --- | --- | --- | --- |");
+  const reliefByDay = Object.fromEntries((x.summary.relief?.by_day || []).map((d) => [d.local_date, d.total]));
   for (const d of x.days) {
-    const done = d.checklist.filter((c) => c.done).length;
-    L.push(`| ${d.local_date} | ${d.daily_status || "no check-ins"} | ${d.walk_min ?? "not recorded"} | ${done}/${d.checklist.length} | ${cell((d.daily_status_reasons || []).join("; ") || "-")} |`);
-  }
-  const ctxLines = x.checkins.filter((c) => c.data?.pain_context?.length).map((c) => `- ${c.local_date} ${c.type}: ${c.data.pain_context.map(painContextLabel).join(", ")}`);
-  if (ctxLines.length) L.push("", "### What David said might have caused a pain increase", ...ctxLines);
-  const painLines = [];
-  for (const d of x.days) {
-    for (const f of (i.days?.[d.local_date]?.pain_flags || [])) {
-      painLines.push(`- ${d.local_date} · ${f.item_key || f.session_key || "workout"}: pain flagged`);
+    L.push("", `## ${d.local_date}`, "");
+    const cks = x.checkins.filter((c) => c.local_date === d.local_date);
+    if (!cks.length) L.push("- Check-ins: none");
+    for (const c of cks.filter((c) => c.type === "morning")) {
+      const m = c.data || {};
+      L.push(`- Morning: pain on waking ${num(m.pain_on_waking)} · stiffness ${num(m.stiffness_min)} min · sleep ${num(m.sleep_hours)} h · sore flipping over at night ${num(m.woke_from_pain_count)}`);
     }
-  }
-  if (painLines.length) { L.push(""); L.push("### Unexpected pain flags"); L.push(...painLines); }
-  L.push("", "## Work timer: planned vs actual", "");
-  const pc = s.posture_cycle;
-  if (pc) {
-    const NAMES = { stand: "Stand", walk: "Walk", sit: "Sit", decompress: "Decompress" };
-    L.push(`Blocks that ran past ${pc.overrun_threshold_pct}% of their planned minutes are flagged as overruns. "Early" = switched by hand before the alarm; "Sore" = ended with Sore early.`, "");
-    L.push("| Phase | Blocks | Planned min | Actual min | Actual vs planned | Alarm | Early by hand | Late by hand | Sore early | Work end | Overruns |", "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
-    for (const [ph, p] of Object.entries(pc.by_phase)) {
-      L.push(`| ${NAMES[ph] || ph} | ${p.blocks} | ${p.measured_blocks ? p.prescribed_min_total : "not recorded"} | ${p.measured_blocks ? p.actual_min_total : "not recorded"} | ${p.actual_vs_prescribed_pct === null ? "not recorded" : `${p.actual_vs_prescribed_pct}%`} | ${p.ended.alarm} | ${p.ended.manual_early} | ${p.ended.manual_late} | ${p.ended.sore_early} | ${p.ended.work_end} | ${p.overruns} |`);
+    for (const c of cks.filter((c) => c.type === "evening")) {
+      const v = c.data || {};
+      L.push(`- Evening: pain peak ${num(v.pain_peak_today)} · standing first pressure ${pressure(v.standing, "first_pressure_h", "h")} · sitting first pressure ${pressure(v.sitting, "first_pressure_min", "min")}`);
     }
-    for (const [ph, p] of Object.entries(pc.by_phase)) {
-      const er = Object.entries(p.early_reasons || {}).map(([k, n]) => `${n}× ${k === "not_given" ? "no reason given" : k.replace(/_/g, " ")}`);
-      if (er.length) L.push("", `- ${NAMES[ph] || ph} blocks ended early by hand: ${er.join(", ")}.`);
+    L.push(`- Walking: ${d.walk_min ?? NR} min`);
+    for (const c of cks) if (c.data?.pain_context?.length) L.push(`- Pain increase possibly from (${c.type}): ${c.data.pain_context.map(painContextLabel).join(", ")}`);
+    for (const s of x.sessions.filter((s) => s.local_date === d.local_date)) {
+      const t = s.tests || {};
+      const mins = s.started_at && s.ended_at ? Math.round((new Date(s.ended_at) - new Date(s.started_at)) / 60000) : null;
+      L.push(`- Session: ${s.template} · level ${s.level_id} · ${s.started_at ? s.started_at.slice(11, 16) : "?"}–${s.ended_at ? s.ended_at.slice(11, 16) : "?"}${mins !== null ? ` (${mins} min)` : ""}${s.modifiers?.length ? ` · modifiers: ${s.modifiers.join(", ")}` : ""} · test results: exercise ${t.exercise || "-"}, recovery ${t.recovery || "-"}, functional ${t.functional || "-"}`);
+      for (const it of s.items || []) {
+        const act = it.actual ? ` · actual ${formatDose(it.actual, { per_side: false })}` : "";
+        L.push(`  - ${it.name || it.item_key}${it.block ? ` [${it.block}]` : ""}: prescribed ${it.prescribed_text || `rung ${it.prescribed_rung}`}${it.rest_s ? `, rest ${it.rest_s} s` : ""} · ${it.completed ? "completed as prescribed" : it.skipped ? "skipped" : "not completed"}${act}`);
+      }
+      for (const g of s.gate_results || []) L.push(`  - gate test ${g.test_id}: ${g.value}`);
     }
-    if (pc.overruns.length) { L.push("", "Overruns:"); for (const o of pc.overruns) L.push(`- ${o.local_date} ${NAMES[o.phase] || o.phase}: ${o.actual_min} min of ${o.prescribed_min} planned (${o.pct}%)`); }
-    else L.push("", "No block ran well over its planned time.");
-  } else L.push("No Work-timer blocks recorded this week.");
-  L.push("", "## Gate tests", "");
-  if (s.gate_tests.length) for (const g of s.gate_tests) L.push(`- ${g.date} ${g.test_id}: ${g.value} (${g.passed ? "provisional pass" : "not passed"}; now ${g.status || "-"})`);
-  else L.push("None run this week.");
-  const rel = s.relief;
-  if (rel && rel.total) {
-    const typeBits = Object.entries(rel.by_type || {}).map(([id, n]) => `${n}× ${reliefLabel(id)}`);
-    L.push("", "## Unplanned relief", "", `${rel.total} logged this week (Relief counters, not scheduled work breaks): ${typeBits.join(", ")}.`);
-    for (const d of rel.by_day || []) L.push(`- ${d.local_date}: ${d.total}`);
+    const done = d.checklist.filter((c) => c.done).map((c) => c.item_key), notDone = d.checklist.filter((c) => !c.done).map((c) => c.item_key);
+    L.push(d.checklist.length ? `- Checklist: done [${done.join(", ")}] · not done [${notDone.join(", ")}]` : "- Checklist: none");
+    for (const f of (i.days?.[d.local_date]?.pain_flags || [])) L.push(`- Pain flagged: ${f.item_key || f.session_key || "workout"}`);
+    if (d.posture_blocks?.length) {
+      L.push("- Work timer blocks (planned → actual min, how it ended):");
+      for (const b of d.posture_blocks) L.push(`  - ${PHASE[b.phase] || b.phase}: ${num(Number(b.prescribed_min))} → ${num(Number(b.actual_min))}, ${b.ended_how || NR}${b.end_reason ? ` (${String(b.end_reason).replace(/_/g, " ")})` : ""}`);
+    }
+    if (reliefByDay[d.local_date]) L.push(`- Unplanned relief logged: ${reliefByDay[d.local_date]}`);
+    for (const c of cks) if (c.oddities || c.oddity_tags?.length) L.push(`- Note (${c.type}): ${c.oddities || ""}${c.oddity_tags?.length ? ` [${c.oddity_tags.join(", ")}]` : ""}`);
   }
-  L.push("", "## Attention", "");
-
-  if (x.attention.length) for (const a of x.attention) L.push(`- **${a.severity.toUpperCase()} ${a.code}**: ${a.message}`);
-  else L.push("- Nothing needs attention.");
-  L.push("", "## David's notes and oddities", "");
-  const odd = x.checkins.filter((c) => c.oddities || c.oddity_tags?.length);
-  if (x.user_notes) L.push(`- Weekly note: ${x.user_notes.replace(/\n/g, " ")}`);
-  for (const c of odd) L.push(`- ${c.local_date} ${c.type}: ${c.oddities || ""}${c.oddity_tags?.length ? ` [${c.oddity_tags.join(", ")}]` : ""}`);
-  if (!x.user_notes && !odd.length) L.push("- None.");
-  L.push("", "## Questions for the agent", "");
-  L.push("1. Did any exercise stall or progress too easily? Propose ladder changes with evidence.");
-  L.push("2. Should any item be swapped for a regression or alternative given the oddities above?");
-  L.push("3. Any app changes that would make check-ins easier or more informative?");
-  L.push("", "## What the agent may and may not do", "");
+  if (x.user_notes) L.push("", "## Export notes", "", x.user_notes.replace(/\n/g, " "));
+  L.push("", "## Reply format", "");
   L.push("- May propose a structured patch against `levels.json`, `exercises.json`, `tests.json` and app change requests.");
   L.push("- May not touch safety thresholds, red-flag texts, the morning window, decision state, or add loaded flexion; red flags mean see a clinician.");
   L.push(`- Reply with ONE JSON document (kind \`pt-plan-patch\`) based on meta: plan_version ${x.meta.plan_version}, levels_sha256 \`${x.meta.levels_sha256}\`, exercises_sha256 \`${x.meta.exercises_sha256}\`.`);
@@ -372,19 +253,4 @@ function parseJsonLoose(s) {
     }
   }
   return null;
-}
-
-/**
- * The week that just finished is due starting Sunday at the evening reminder time, and stays due
- * until it is marked exported. Mid-week, the previous complete week can still be due.
- * hasWeekData(start) is optional; if provided and returns false, we don't nag about an empty week.
- */
-export function dueExportWeek({ today, timeHM = "00:00", evening = "15:30", exported, hasWeekData } = {}) {
-  const current = weekStart(today);
-  const finished = today === addDays(current, 6) && timeHM >= evening ? current : addDays(current, -7);
-  const end = addDays(finished, 6);
-  // Exporting the finished week, or any later one, counts.
-  if (exported && exported >= finished) return { due: false, start: finished, end };
-  if (hasWeekData && !hasWeekData(finished)) return { due: false, start: finished, end };
-  return { due: true, start: finished, end };
 }

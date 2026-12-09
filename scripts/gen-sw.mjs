@@ -98,21 +98,6 @@ self.addEventListener("fetch", (event) => {
     })
   );
 });
-
-// Tapping a timer notification brings the open PT tab (or a new one) to the front on the Work screen.
-self.addEventListener("notificationclick", (event) => {
-  event.notification.close();
-  event.waitUntil(
-    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((list) => {
-      const open = list.find((c) => new URL(c.url).origin === self.location.origin);
-      if (open) {
-        if (open.navigate) open.navigate(new URL("./#/work", self.registration.scope).href).catch(() => {});
-        return open.focus();
-      }
-      return self.clients.openWindow("./#/work");
-    })
-  );
-});
 `;
 
 writeFileSync(OUT, sw);

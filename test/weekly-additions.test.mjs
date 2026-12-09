@@ -150,20 +150,17 @@ test("the weekly export shows 'not recorded', n per trend, pain context, Work-ti
   assert.deepEqual(validate(S("weekly-export"), out.json).errors, []);
   const s = out.json.summary;
   assert.equal(out.json.meta.export_revision, 2);
-  assert.deepEqual(s.pain_context_counts, { after_exercise: 1, lifting: 1 });
-  assert.deepEqual(s.observations.first_pressure_h, { of: 2, recorded: 1, censored: 0, not_recorded: 1 });
+    assert.deepEqual(s.observations.first_pressure_h, { of: 2, recorded: 1, censored: 0, not_recorded: 1 });
   assert.deepEqual(s.trend_status.first_pressure_h, ["recorded", "not_recorded"]);
   assert.equal(s.posture_cycle.by_phase.stand.overruns, 1, "falls back to the evening check-in's actual_blocks");
-  assert.equal(s.strength_sessions_missed, 1);
-  assert.deepEqual(s.missed_session_reasons, ["symptoms", "time"]);
+  assert.equal("strength_sessions_missed" in s, false);
   const md = out.markdown;
-  assert.match(md, /standing first pressure h \(n=1 of 2\): \[4\.5, not recorded\]/);
-  assert.match(md, /## Work timer: planned vs actual/);
-  assert.match(md, /2026-11-30 Stand: 103\.5 min of 40 planned \(259%\)/);
-  assert.match(md, /missed 1: Symptoms, Time constraints/);
-  assert.match(md, /What David said might have caused a pain increase/);
+  assert.match(md, /standing first pressure 4\.5 h/);
+  assert.match(md, /Stand: 40 → 103\.5, alarm/);
+  assert.doesNotMatch(md, /259%|overrun|missed/i);
+  assert.match(md, /Pain increase possibly from \(morning\)/);
   assert.match(md, /After exercise, Lifting/);
-  assert.doesNotMatch(md, /first pressure h[^\n]*\b0\b/, "a missing reading is never a 0");
+  assert.doesNotMatch(md, /first pressure 0 /, "a missing reading is never a 0");
 });
 
 test("posture blocks from the timer log win over the evening check-in, and an empty week leaves the section out", () => {
@@ -174,9 +171,7 @@ test("posture blocks from the timer log win over the evening check-in, and an em
   assert.deepEqual(validate(S("weekly-export"), withLog.json).errors, []);
   const none = exportWith({ checkins: [] });
   assert.equal("posture_cycle" in none.json.summary, false);
-  assert.match(none.markdown, /No Work-timer blocks recorded this week/);
-  assert.equal("missed_session_reasons" in none.json.summary, false);
-  assert.match(none.markdown, /reason not recorded/);
+  assert.doesNotMatch(none.markdown, /Work timer blocks/);
   assert.deepEqual(validate(S("weekly-export"), none.json).errors, []);
 });
 

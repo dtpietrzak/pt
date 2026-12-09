@@ -6,7 +6,6 @@ import { checklist, dueNow, buildCheckIn, formFromCheckIn, summaryLine, redGuida
 import { forcedRestFromReliefLogs } from "../relief.js";
 import { recordGate, evaluate, engineConfig, templateItems, buildSession, clearRed } from "../pipeline.js";
 import { postureCheckinData, postureLogKey } from "../posture.js";
-import { askNotifications } from "../timer-ui.js";
 import { $, esc, openSheet, closeSheet, toast, fmtDate, confirmSheet } from "./dom.js";
 import { flagsOf } from "../pain-flags.js";
 import { reliefHistoryHtml } from "./relief.js";
@@ -407,12 +406,10 @@ export function checkinCardHtml(v) {
       <button class="btn${due ? " primary" : ""}" type="button" data-ci-new="${e.type}" data-date="${e.date}" data-session="${esc(e.session_id || "")}">${due ? "Check in" : "Early"}</button></div>`;
   }).join("");
   const reasons = tidyReasons(day?.reasons).slice(0, 3);
-  const remind = typeof Notification !== "undefined" && Notification.permission === "default"
-    ? '<button class="link" type="button" data-ci-remind>Turn on reminders</button>' : "";
   return `<section class="card ci-card"><div class="ci-head"><h2>Check-ins</h2><span class="ci-count">${done} of ${v.list.length} done</span>${pill}</div>
     <div class="ci-rows">${rows}</div>
     ${reasons.length ? `<ul class="reasons">${reasons.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>` : ""}
-    <div class="ci-foot"><a class="link" href="#/history">History</a><a class="link" href="#/red">Red flags</a>${remind}</div></section>`;
+    <div class="ci-foot"><a class="link" href="#/history">History</a><a class="link" href="#/red">Red flags</a></div></section>`;
 }
 
 export const WORKOUT_NAMES = { strength_A: "Strength A", strength_B: "Strength B", conditioning: "Conditioning" };
@@ -453,7 +450,6 @@ export async function onClick(ctx, e) {
   if ((el = t.closest("[data-ci-new]"))) { await openForm(ctx, el.dataset.ciNew, { entry: { date: el.dataset.date, session_id: el.dataset.session || null } }); return true; }
   if ((el = t.closest("[data-ci-view]"))) { await openView(ctx, el.dataset.ciView); return true; }
   if (t.closest("[data-red-clear]")) { openRedClear(ctx); return true; }
-  if (t.closest("[data-ci-remind]")) { await askNotifications(); ctx.render(); return true; }
   return false;
 }
 
@@ -527,17 +523,7 @@ export function refreshBadges(ctx, v) {
   try { if (due.length) navigator.setAppBadge?.(due.length); else navigator.clearAppBadge?.(); } catch { /* not supported */ }
 }
 
-async function notify(title, body, tag) {
-  if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
-  const opts = { body, tag, icon: "icons/icon-192.png", badge: "icons/icon-192.png" };
-  try {
-    const reg = await navigator.serviceWorker?.getRegistration();
-    if (reg?.showNotification) return await reg.showNotification(title, opts);
-    new Notification(title, opts);
-  } catch { try { new Notification(title, opts); } catch { /* ignore */ } }
-}
-
-/** Every 30 s while the app is open: update the badge and fire a local notification for a check-in that just became due. */
+/** Every 30 s while the app is open: update the badge and show a toast for a check-in that just became due. */
 export function startReminders(ctx, { isActive = () => true, onRemoteQuiet = () => true } = {}) {
   async function tick() {
     if (!ctx.state || !isActive()) return;
@@ -559,7 +545,7 @@ export function startReminders(ctx, { isActive = () => true, onRemoteQuiet = () 
       const late = e.date === v.date ? nh * 60 + nm - (h * 60 + m) : 0;
       seen[e.key] = Date.now();
       fired = true;
-      if (late <= 180) await notify(`${LABEL[e.type]} check-in`, "Takes about a minute.", `pt-ci-${e.type}`);
+      if (late <= 180) toast(`${LABEL[e.type]} check-in is due · takes about a minute.`, 6000);
     }
     if (fired) localStorage.setItem(NOTIFIED, JSON.stringify(seen));
   }

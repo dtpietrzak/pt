@@ -1,8 +1,9 @@
+import { toast } from "./ui/dom.js";
 // Shared in-app cues: bundled WAVs played through primed HTMLAudioElements, with a
 // Web Audio oscillator chime as fallback. Browsers (especially iOS) will not
 // let audio start until a user gesture has unlocked it, and a plain AudioContext
 // often re-suspends after idle — so we prime each clip on Start and reuse those
-// same elements when a timer ends. Notifications stay as an extra.
+// same elements when a timer ends.
 export const DING_SRC = new URL("../sounds/ding.wav", import.meta.url).href;
 export const TICK_SRC = new URL("../sounds/tick.wav", import.meta.url).href;
 export const GO_SRC = new URL("../sounds/go.wav", import.meta.url).href;
@@ -166,12 +167,6 @@ export function buzz(pattern = [300, 150, 300]) {
   try { if (navigator.userActivation?.hasBeenActive !== false) navigator.vibrate?.(pattern); } catch { /* ignore */ }
 }
 
-export async function dingNotify(title, body, tag = "pt-ex-timer") {
-  if (!("Notification" in globalThis) || Notification.permission !== "granted") return;
-  const opts = { body, tag, renotify: true, icon: "icons/icon-192.png", badge: "icons/icon-192.png", vibrate: [200, 100, 200] };
-  try {
-    const reg = await navigator.serviceWorker?.getRegistration();
-    if (reg?.showNotification) return await reg.showNotification(title, opts);
-    new Notification(title, opts);
-  } catch { try { new Notification(title, opts); } catch { /* ignore */ } }
+export function dingNotify(title, body) {
+  toast(body ? `${title} · ${body}` : title, 5000);
 }

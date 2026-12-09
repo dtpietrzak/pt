@@ -1,7 +1,7 @@
-// Weekly export and agent plan-patch review (phase 4).
+// Export (last 14 days) and agent plan-patch review (phase 4).
 import { gatherExport, applyPlanPatch, revertPlanPatch, rejectPlanPatch } from "../pipeline.js";
-import { extractPatch, dueExportWeek, weekRange } from "../export.js";
-import { addDays, localDate, localTime } from "../util.js";
+import { extractPatch } from "../export.js";
+import { addDays } from "../util.js";
 import { $, esc, today, toast, download, confirmSheet } from "./dom.js";
 
 const APP_VERSION = "pt.davidp.dev";
@@ -20,104 +20,33 @@ async function loadBrief() {
   return briefCache;
 }
 
-export async function weekHasData(store, start) {
-  const end = addDays(start, 6);
-  const inWeek = (d) => d >= start && d <= end;
-  const [checkins, sessions] = await Promise.all([store.all("checkins"), store.all("sessions")]);
-  return checkins.some((c) => inWeek(c.local_date)) || sessions.some((s) => inWeek(s.local_date));
-}
-
-export async function exportDueInfo(ctx, now = new Date()) {
-  const exported = await ctx.store.kvGet("export_done");
-  const info = dueExportWeek({
-    today: localDate(now), timeHM: localTime(now),
-    evening: ctx.profile?.notify?.evening || "15:30",
-    exported,
-  });
-  if (!info.due) return info;
-  info.due = await weekHasData(ctx.store, info.start);
-  return info;
-}
-
-/** Today / Settings card + a one-time local notification when a finished week hasn't been exported. */
-export async function exportCardHtml(ctx, now = new Date()) {
-  const info = await exportDueInfo(ctx, now);
-  if (!info.due) return "";
-  maybeNotifyExport(info);
-  return `<section class="card export-due">
-    <div class="card-head"><h3>Weekly export is ready</h3></div>
-    <div class="card-body">
-    <p class="muted small">${fmtWeek(info.start, info.end)} is complete. Download the summary for an agent, or paste a plan-change reply.</p>
-    <a class="btn" href="#/export">Open export</a>
-    </div>
-  </section>`;
-}
-
-export function markSettingsDue(due) {
-  const nav = document.querySelector('.nav a[data-page="settings"]');
-  if (nav) nav.classList.toggle("has-due", !!due);
-}
-
-let exportNotified = null;
-async function maybeNotifyExport(info) {
-  if (!info?.due) return;
-  const key = `pt:export-notified:${info.start}`;
-  if (exportNotified === key) return;
-  try { if (localStorage.getItem(key)) { exportNotified = key; return; } } catch { /* ignore */ }
-  exportNotified = key;
-  try { localStorage.setItem(key, "1"); } catch { /* ignore */ }
-  if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
-  try {
-    const reg = await navigator.serviceWorker?.getRegistration();
-    const opts = { body: `Export ${fmtWeek(info.start, info.end)}.`, tag: "pt-export-week", icon: "icons/icon-192.png", badge: "icons/icon-192.png" };
-    if (reg?.showNotification) await reg.showNotification("Weekly export is ready", opts);
-    else new Notification("Weekly export is ready", opts);
-  } catch { /* ignore */ }
-}
-
 const fmtWeek = (a, b) => {
   const f = (d) => new Date(`${d}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
   return `${f(a)} – ${f(b)}`;
 };
 
-async function markExported(store, start) {
-  const prev = await store.kvGet("export_done");
-  // Keep the most recently finished week; don't let exporting an older week clear a newer due flag incorrectly.
-  if (!prev || prev <= start) await store.kvSet("export_done", start);
-}
+const RANGE_DAYS = 14;
 
 export async function renderExport(ctx, main) {
-  const d = today();
-  const current = weekRange(d);
-  // Open on the finished week that's waiting to be exported, so exporting it clears the Settings badge.
-  const due = await exportDueInfo(ctx);
-  let start = due.due ? due.start : (await ctx.store.kvGet("export_week")) || current.start;
-  if (start > current.start) start = current.start;
-  await draw(ctx, main, start);
+  await draw(ctx, main);
 }
 
-async function draw(ctx, main, start) {
-  const end = addDays(start, 6);
-  const current = weekRange(today());
-  const notes = (await ctx.store.kvGet(`export_notes:${start}`)) || "";
+async function draw(ctx, main) {
+  const end = today();
+  const start = addDays(end, -(RANGE_DAYS - 1));
+  const notes = (await ctx.store.kvGet(`export_notes`)) || "";
   const patches = (await ctx.store.all("patches").catch(() => [])).slice().sort((a, b) => String(b.applied_at || b.rejected_at || b.created_at || "").localeCompare(String(a.applied_at || a.rejected_at || a.created_at || "")));
-  const due = await exportDueInfo(ctx);
-  markSettingsDue(due.due);
 
   main.innerHTML = `
     <p class="back"><a href="#/settings">← Settings</a></p>
     <section class="card">
       <div class="card-head">
-        <h2>Weekly export</h2>
-        <p class="muted small">A JSON file and a markdown summary of one Monday–Sunday week, for you or an agent to review. Partial weeks are fine.</p>
+        <h2>Export</h2>
+        <p class="muted small">A JSON file and a markdown summary of the last 14 days, for you or an agent to review. Export any time.</p>
       </div>
       <div class="card-body">
-      <div class="week-nav">
-        <button class="btn" type="button" data-week="-1" aria-label="Previous week">‹</button>
-        <div class="week-label"><b>${esc(fmtWeek(start, end))}</b><span class="muted small">${start === current.start ? "This week" : start === addDays(current.start, -7) ? "Last week" : start}</span></div>
-        <button class="btn" type="button" data-week="1" ${start >= current.start ? "disabled" : ""} aria-label="Next week">›</button>
-      </div>
-      <label class="field">Notes for this week<textarea id="ex-notes" rows="3" placeholder="Anything odd, lingering tightness, questions…">${esc(notes)}</textarea></label>
+      <p class="week-label"><b>${esc(fmtWeek(start, end))}</b> <span class="muted small">Last ${RANGE_DAYS} days</span></p>
+      <label class="field">Notes for this export<textarea id="ex-notes" rows="3" placeholder="Anything odd, lingering tightness, questions…">${esc(notes)}</textarea></label>
       <div class="row-actions">
         <button class="btn primary" type="button" data-build>Build export</button>
       </div>
@@ -145,36 +74,27 @@ async function draw(ctx, main, start) {
       </div>
     </section>`;
 
-  await ctx.store.kvSet("export_week", start);
-
   const notesEl = $("#ex-notes", main);
   let notesT;
   notesEl.addEventListener("input", () => {
     clearTimeout(notesT);
-    notesT = setTimeout(() => ctx.store.kvSet(`export_notes:${start}`, notesEl.value), 300);
+    notesT = setTimeout(() => ctx.store.kvSet(`export_notes`, notesEl.value), 300);
   });
 
   main.onclick = async (e) => {
-    const weekBtn = e.target.closest("[data-week]");
-    if (weekBtn) {
-      const next = addDays(start, 7 * +weekBtn.dataset.week);
-      if (next > current.start) return;
-      return draw(ctx, main, next);
-    }
     if (e.target.closest("[data-build]")) return build(ctx, main, start, end, notesEl.value);
     if (e.target.closest("[data-review]")) return review(ctx, main, $("#patch-text", main).value);
-    if (e.target.closest("[data-copy]")) { await copyText(e.target.dataset.copy, e.target.dataset.what); if (main._export) await markExported(ctx.store, start); return; }
+    if (e.target.closest("[data-copy]")) { await copyText(e.target.dataset.copy, e.target.dataset.what); return; }
     if (e.target.closest("[data-dl]")) {
       const kind = e.target.dataset.dl;
       const built = main._export;
       if (!built) return;
       if (kind === "json") download(`${built.stem}.json`, JSON.stringify(built.json, null, 2), "application/json");
       else download(`${built.stem}.md`, built.markdown, "text/markdown");
-      await markExported(ctx.store, start);
       toast("Downloaded.");
       return;
     }
-    if (e.target.closest("[data-share]")) return shareExport(ctx, start, main._export);
+    if (e.target.closest("[data-share]")) return shareExport(main._export);
     if (e.target.closest("[data-apply]")) return apply(ctx, main, e.target.closest("[data-apply]").dataset.apply === "safety");
     if (e.target.closest("[data-discard]")) return discard(ctx, main);
     if (e.target.closest("[data-revert]")) return revert(ctx, main, e.target.closest("[data-revert]").dataset.revert);
@@ -193,7 +113,7 @@ async function build(ctx, main, start, end, notes) {
   const out = $("#ex-out", main);
   out.hidden = false;
   out.innerHTML = `<p class="muted">Building…</p>`;
-  await ctx.store.kvSet(`export_notes:${start}`, notes || "");
+  await ctx.store.kvSet(`export_notes`, notes || "");
   try {
     const built = await gatherExport(ctx.store, ctx.docs, ctx.profile, {
       start, end, userNotes: notes, appVersion: APP_VERSION, agentBrief: await loadBrief(),
@@ -226,11 +146,9 @@ async function copyText(text, what) {
   } catch {
     toast("Couldn't copy — try download instead.");
   }
-  const built = document.querySelector("#ex-out") && document.querySelector("#main")?._export;
-  // mark exported when we have the week start on the page
 }
 
-async function shareExport(ctx, start, built) {
+async function shareExport(built) {
   if (!built || typeof navigator.share !== "function") return toast("Sharing isn't available here.");
   try {
     const files = [
@@ -240,7 +158,6 @@ async function shareExport(ctx, start, built) {
     const payload = { title: `PT ${built.stem}`, text: built.markdown };
     if (navigator.canShare?.({ files })) payload.files = files;
     await navigator.share(payload);
-    await markExported(ctx.store, start);
   } catch (e) {
     if (e?.name !== "AbortError") toast("Couldn't share — try download instead.");
   }
@@ -336,7 +253,7 @@ async function apply(ctx, main, asSafety) {
   ctx.indexExercises?.();
   toast("Plan change applied.");
   main._review = null;
-  await draw(ctx, main, (await ctx.store.kvGet("export_week")) || weekRange(today()).start);
+  await draw(ctx, main);
 }
 
 async function discard(ctx, main) {
@@ -345,7 +262,7 @@ async function discard(ctx, main) {
   await rejectPlanPatch(ctx.store, packed.patch, "Discarded");
   toast("Discarded.");
   main._review = null;
-  await draw(ctx, main, (await ctx.store.kvGet("export_week")) || weekRange(today()).start);
+  await draw(ctx, main);
 }
 
 async function revert(ctx, main, patchId) {
@@ -362,7 +279,7 @@ async function revert(ctx, main, patchId) {
   if (r.state) ctx.state = r.state;
   ctx.indexExercises?.();
   toast("Patch undone.");
-  await draw(ctx, main, (await ctx.store.kvGet("export_week")) || weekRange(today()).start);
+  await draw(ctx, main);
 }
 
 function patchLogHtml(rows) {

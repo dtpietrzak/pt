@@ -1,5 +1,5 @@
 // Work timer screen + alarm loop. The state machine is pure (posture.js); this file owns the clock loop,
-// audio, notifications and persistence. Timer state lives in IndexedDB (kv "timer") and syncs through Firestore,
+// audio, in-app toasts and persistence. Timer state lives in IndexedDB (kv "timer") and syncs through Firestore,
 // so every device sees it; alarms ring only on the device that started work mode unless the app setting says otherwise.
 import {
   TIMER_KEY, LAST_FALLBACK_KEY, SORENESS_LEVELS, postureLogKey, startTimer, switchPhase, soreEarly, snooze, stopTimer, tick, isDue, deadlineOf, remainingMs,
@@ -24,21 +24,6 @@ export function deviceId() {
   return id;
 }
 const fmtMin = (m) => `${Number.isInteger(m) ? m : m.toFixed(1)} min`;
-
-// ---------------------------------------------------------------- audio + notifications
-export async function askNotifications() {
-  if (!("Notification" in window) || Notification.permission !== "default") return;
-  try { await Notification.requestPermission(); } catch { /* ignore */ }
-}
-async function notify(title, body, tag = "pt-timer") {
-  if (!("Notification" in window) || Notification.permission !== "granted") return;
-  const opts = { body, tag, renotify: true, requireInteraction: true, icon: "icons/icon-192.png", badge: "icons/icon-192.png", vibrate: [200, 100, 200, 100, 200] };
-  try {
-    const reg = await navigator.serviceWorker?.getRegistration();
-    if (reg?.showNotification) return await reg.showNotification(title, opts);
-    new Notification(title, opts);
-  } catch { try { new Notification(title, opts); } catch { /* ignore */ } }
-}
 
 // ---------------------------------------------------------------- 1 Hz clock that survives background throttling
 // A dedicated worker's timers aren't throttled like a hidden tab's, and every tick recomputes from the wall clock anyway.
@@ -198,7 +183,7 @@ export function createTimerUI({ store, ctx, setState, toast, root, chip }) {
 
   // ---- actions
   async function start() {
-    unlockAudio(); askNotifications();
+    unlockAudio();
     await applyPendingFallback();
     const prev = timer;
     await save(startTimer(doses(), Date.now(), { cfg: cfg(), settings: settings(), deviceId: dev }), prev);
@@ -259,7 +244,7 @@ export function createTimerUI({ store, ctx, setState, toast, root, chip }) {
           await save(t2, timer);
           if (mine && events.includes("work_end_reminder")) {
             const msg = "Work hours are over. Take a 3-5 minute decompress now, then you're done for the day.";
-            playAlarm("end"); notify("Work mode ended", msg, "pt-timer-end"); toast(msg);
+            playAlarm("end"); toast(msg, 8000);
           }
         }
       }
@@ -277,7 +262,7 @@ export function createTimerUI({ store, ctx, setState, toast, root, chip }) {
     const title = `${ICON[next] || ""} Time to ${next === "decompress" ? "decompress" : next} — ${fmtMin(phaseMinutes(doses(), next, c))}`;
     const body = `${phaseName(c, timer.phase)} block is done${timer.snoozes ? ` (snoozed ${timer.snoozes}×)` : ""}. Open PT to switch, snooze, or tap sore early.`;
     if (ctx().app.timer_sound !== false) playAlarm(next);
-    notify(title, body);
+    toast(`${title} — ${body}`, 8000);
     if (navigator.userActivation?.hasBeenActive !== false) navigator.vibrate?.([300, 150, 300]);
   }
 
@@ -294,7 +279,7 @@ export function createTimerUI({ store, ctx, setState, toast, root, chip }) {
     if (chip) { chip.hidden = !ct; if (ct) { chip.textContent = ct; chip.classList.toggle("due", isDue(timer, now)); } }
     document.title = timer?.active && isDue(timer, now) ? `⏰ ${phaseName(cfg(), timer.phase)} done — PT` : "PT";
     if (!root.isConnected || !root.dataset.timerPage) return;
-    const s = `${timer?.active}|${timer?.phase}|${timer?.phase_started_at}|${timer?.snoozes}|${timer?.stopped_at}|${timer?.device_id}|${timer?.active && isDue(timer, now)}|${audioReady()}|${window.Notification?.permission}`;
+    const s = `${timer?.active}|${timer?.phase}|${timer?.phase_started_at}|${timer?.snoozes}|${timer?.stopped_at}|${timer?.device_id}|${timer?.active && isDue(timer, now)}|${audioReady()}`;
     if (force || s !== shape) { shape = s; draw(); }
     const cd = root.querySelector("#t-count");
     if (cd && timer?.active) {
@@ -316,7 +301,6 @@ export function createTimerUI({ store, ctx, setState, toast, root, chip }) {
     const c = cfg(), st = settings(), now = Date.now();
     const log = await todayBlocks();
     if (!root.isConnected) return;
-    const perm = "Notification" in window ? Notification.permission : "unsupported";
     const curState = ctx().state;
     const inFlare = curState?.level_id === "L0" || curState?.mode === "settle";
     const canFlare = !!curState && curState.level_id !== "L0" && curState.mode !== "red_stop";
@@ -367,7 +351,6 @@ export function createTimerUI({ store, ctx, setState, toast, root, chip }) {
       <section class="card">
         <div class="card-body"><p class="muted small">${mine ? "Alarms ring on this device." : "Started on another device: it will ring there. You can still switch or stop from here."}
           ${mine && !audioReady() ? ` <b>Tap anywhere to enable alarm sound</b> (browsers need a tap after a reload).` : ""}
-          ${perm === "default" ? ` <button class="btn" id="t-perm" type="button">Allow notifications</button>` : perm === "denied" ? " Notifications are blocked in the browser; the sound and this page still work." : ""}
           ${timer.override_quiet ? "Quiet hours are overridden for this session." : st.quiet_outside_work_hours ? `Work mode stops at ${esc(st.work_end)} CT with one decompress reminder.` : ""}
           Keep this tab open; avoid browser "memory saver" for pt.davidp.dev.</p></div>
       </section>`;
@@ -394,7 +377,6 @@ export function createTimerUI({ store, ctx, setState, toast, root, chip }) {
     root.innerHTML = html;
     const on = (id, fn) => { const el = root.querySelector(id); if (el) el.onclick = fn; };
     on("#t-start", actions.start); on("#t-switch", actions.switch); on("#t-snooze", actions.snooze); on("#t-sore", actions.sore); on("#t-flare", actions.flare); on("#t-stop", actions.stop);
-    on("#t-perm", async () => { await askNotifications(); update(true); });
   }
 
   // tap anywhere re-arms audio after a reload
@@ -405,7 +387,7 @@ export function createTimerUI({ store, ctx, setState, toast, root, chip }) {
     async reload() { await load(); onTick(); update(true); },
     show() { root.dataset.timerPage = "1"; shape = ""; applyPendingFallback().catch(() => {}); update(true); },
     hide() { delete root.dataset.timerPage; },
-    async testAlarm() { await unlockAudio(); const ok = await playAlarm("walk"); if (!ok) toast("Couldn't play the sound. Tap Test sound again."); notify("Test sound", "This is the timer ding."); },
+    async testAlarm() { await unlockAudio(); const ok = await playAlarm("walk"); if (!ok) toast("Couldn't play the sound. Tap Test sound again."); toast("Test sound · This is the timer ding."); },
     get active() { return !!timer?.active; },
   };
 }
