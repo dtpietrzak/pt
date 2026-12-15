@@ -8,8 +8,8 @@
     "sw": "node scripts/gen-sw.mjs",
     "test": "node --test \"test/*.test.mjs\"",
     "deploy": "npm run sw && cf deploy ./public",
-    "deploy:rules": "npx --yes firebase-tools@latest deploy --only firestore:rules,firestore:indexes",
-    "deploy:auth": "npx --yes firebase-tools@latest deploy --only auth",
+    "deploy:rules": "npx --yes firebase-tools@latest deploy --only firestore:rules,firestore:indexes --project pt-davidp",
+    "deploy:auth": "npx --yes firebase-tools@latest deploy --only auth --project pt-davidp",
     "deploy:all": "npm test && npm run deploy:rules && npm run deploy",
     "sync-seed": "scripts/sync-seed.sh",
     "sync-auth-helpers": "scripts/sync-auth-helpers.sh"
