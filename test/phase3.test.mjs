@@ -49,15 +49,15 @@ test("body-weight targets are recomputed from the live weight and snapped to 5 l
   assert.equal(exitTest("L1", "T_STAND_FUNC"), undefined);
 });
 
-test("level status lists what's needed to advance", () => {
+test("level status shows always-unlocked gate tests and per-exercise progress", () => {
   const state = initState(levels, "L1", { now: "2026-12-01T07:00:00-06:00", baselines: B });
   const st = levelStatus(state, levels, config, tests);
-  assert.deepEqual(st.checks.map((c) => c.id), ["items", "streak", "gates"]);
+  assert.deepEqual(st.checks.map((c) => c.id), ["gates", "items"]);
   assert.equal(st.checks[0].ok, false);
   assert.ok(st.rows.length > 0 && st.notAt.length > 0);
   assert.equal(st.gates.length, levelById(levels, "L1").exit.tests.length);
-  assert.equal(st.gatePending, false);
-  assert.match(st.next, /clean sessions/);
+  assert.equal(st.gatePending, true);
+  assert.match(st.next, /2 clean completions|gate tests/i);
   const settle = levelStatus({ ...state, mode: "settle" }, levels, config, tests);
   assert.match(settle.next, /Settle/);
 });
@@ -70,23 +70,22 @@ function atTarget(state) {
   return s;
 }
 
-test("gate eligibility needs a green yesterday and a green morning", () => {
-  const base = initState(levels, "L1", { now: "2026-12-01T07:00:00-06:00", baselines: B });
-  const state = atTarget(base);
+test("gate eligibility is always unlocked in active mode unless today has an orange/red flare", () => {
+  const state = initState(levels, "L1", { now: "2026-12-01T07:00:00-06:00", baselines: B });
   const mk = (cis) => { const evals = evaluateAll(cis, B, config); return { evals, daily: dailyMap(cis, evals), checkins: cis }; };
   const status = levelStatus(state, levels, config, tests);
   const today = "2026-12-03", y = "2026-12-02";
   const g = (cis, st = state) => gateEligibility({ state: st, status, ...mk(cis), today });
-  assert.equal(g([]).ok, false);
-  assert.match(g([]).why, /green yesterday/);
-  assert.match(g([morning(y)]).why, /morning's check-in first/);
-  assert.match(g([morning(y), morning(today, { pain: 6 })]).why, /green morning|green yesterday/);
-  const ok = g([morning(y), evening(y), night(y), morning(today)]);
-  assert.equal(ok.ok, true);
-  assert.ok(ok.groups.length >= 2);
-  assert.equal(g([morning(y), morning(today)], { ...state, gate_pending: false }).ok, false);
+  // Unlocked right away with zero check-ins and before maxing rungs
+  const immediate = g([]);
+  assert.equal(immediate.ok, true);
+  assert.ok(immediate.groups.length >= 2);
+  // Blocked if today has an orange flare
+  assert.equal(g([morning(today, { pain: 6 })]).ok, false);
+  assert.match(g([morning(today, { pain: 6 })]).why, /orange\/red flare/i);
+  // Blocked in settle mode
   assert.equal(g([morning(y), morning(today)], { ...state, mode: "settle" }).ok, false);
-  assert.equal(testable({ status: "fail", retestAfter: 1 }), false);
+  assert.equal(testable({ status: "fail", retestAfter: 1 }), true);
   assert.equal(testable({ status: "fail", retestAfter: 0 }), true);
   assert.equal(testable({ status: "pass_provisional", retestAfter: 0 }), false);
 });
@@ -172,7 +171,7 @@ test("a failed gate test waits for retests; a symptom on the post-test check-in 
   await recordGate(store, docs, profile, "GS1");
   const g = (await store.kvGet("state")).gate_tests.T_WALK_CONT;
   assert.equal(g.status, "fail");
-  assert.equal(g.retest_after_clean_sessions, 2);
+  assert.equal(g.retest_after_clean_sessions, 0);
   const saved = await store.get("sessions", "GS1");
   assert.equal(saved.gate_results[0].passed, false);
   assert.deepEqual(validate(SESSION, saved).errors, []);

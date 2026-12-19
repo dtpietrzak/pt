@@ -39,14 +39,14 @@ function blockSummary(block, its, doneSet, log, walkTarget) {
 
   if (block === "walking") {
     const walked = log.walk_min || 0;
-    const complete = walkTarget > 0 ? walked >= walkTarget : doneTotal === total;
-    const sub = walkTarget > 0
-      ? (complete ? "Target reached, nice!" : `${walkTarget - walked} min to go`)
-      : `${walked} min logged`;
-    const badge = walkTarget > 0
-      ? `${walked}/${walkTarget} min${complete ? " ✓" : ""}`
-      : `${walked} min`;
-    const pct = walkTarget > 0 ? Math.min(1, walked / walkTarget) : (total ? doneTotal / total : 0);
+    const complete = (total > 0 && doneTotal === total) || (walkTarget > 0 && walked >= walkTarget);
+    const sub = complete
+      ? (walked > 0 ? "Target reached, nice!" : "Walk checked off, nice!")
+      : walkTarget > 0 ? `${walkTarget - walked} min to go (or check off)` : `${walked} min logged`;
+    const badge = complete
+      ? (walked > 0 ? `${walked}/${walkTarget || walked} min ✓` : "Done ✓")
+      : walkTarget > 0 ? `${walked}/${walkTarget} min` : `${walked} min`;
+    const pct = complete ? 1 : (walkTarget > 0 ? Math.min(1, walked / walkTarget) : 0);
     return { sub, badge, complete, pct };
   }
 

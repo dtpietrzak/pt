@@ -1,7 +1,6 @@
 // Check-ins (pure): which ones are due, and building schema-valid records from the quick forms.
 // No DOM and no I/O, so Node tests drive it. The UI lives in js/ui/checkins.js.
 import { isoLocal, localDate, localTime, addDays } from "./util.js";
-import { forcedRestFromReliefLogs } from "./relief.js";
 
 export const TYPES = ["morning", "post_workout", "evening", "night"];
 export const LABEL = { morning: "Morning", post_workout: "Post-workout", evening: "Evening", night: "Night" };
@@ -237,9 +236,9 @@ export function eveningFromLogs(logs = {}, form = {}) {
   // standing/decomp counters) stay off the evening symptom fields.
   delete f.breaks;
   delete f.decomp;
-  const fromRelief = forcedRestFromReliefLogs(day);
-  if (fromRelief !== null && (form.forced_rest === undefined || form.forced_rest === "")) {
-    f.forced_rest = fromRelief;
+  // Relief logs are strictly tracking-only; default forced_rest to 0 unless explicitly entered.
+  if (form.forced_rest === undefined || form.forced_rest === "") {
+    f.forced_rest = 0;
   }
   if (workUsed && blocks.some((b) => b.phase === "sit")) {
     f.sit_on = true;

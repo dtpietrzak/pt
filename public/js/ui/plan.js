@@ -6,6 +6,8 @@ import { morningTrend, eveningTrend } from "../checkins.js";
 import { morningTrendHtml } from "./checkins.js";
 import { MILESTONES, milestoneOn } from "../milestones.js";
 import { localDate, addDays, dayDiff } from "../util.js";
+import { GATE_STATUS, thresholdText } from "../status.js";
+import { BODY_WEIGHT_LB } from "../defaults.js";
 
 const openMilestones = new Set(); // expanded milestone rows; all start condensed
 let calMonth = null; // "YYYY-MM" shown in the calendar; null = this month
@@ -128,12 +130,16 @@ export function renderPlan(ctx, main) {
       <p>${esc(lv.goal)}</p>
     </div>
     <div class="card-body">
-    <h4>Leave this level when</h4><ul>
-      ${lv.exit?.clean_streak_sessions ? `<li>${lv.exit.clean_streak_sessions} clean strength sessions in a row</li>` : ""}
-      ${lv.exit?.all_non_optional_items_at_target ? `<li>All non-optional items at target</li>` : ""}
-      ${(lv.exit?.tests || []).map((t) => `<li>Gate test ${esc(testName(t.test_id))}: ${esc(t.threshold?.value)}${typeof t.threshold?.value === "number" ? " " + esc(testUnit(t.test_id)) : ""}${t.threshold?.note ? ` (${esc(t.threshold.note)})` : ""}${t.optional ? " · optional" : ""}</li>`).join("")}
+    <h4>Exit gate tests (log whenever ready)</h4><ul>
+      ${(lv.exit?.tests || []).map((t) => {
+        const testObj = ctx.docs.tests.tests.find((x) => x.id === t.test_id);
+        const st = ctx.state?.gate_tests?.[t.test_id]?.status || "not_started";
+        const [label] = GATE_STATUS[st] || [st];
+        return `<li><b>${esc(testName(t.test_id))}</b>: ${esc(thresholdText(testObj, t.threshold, BODY_WEIGHT_LB))}${t.optional ? " · optional" : ""} — <span class="muted">${esc(label)}</span></li>`;
+      }).join("")}
       ${(lv.exit?.extra || []).map((x) => `<li>${esc(x)}</li>`).join("")}
     </ul>
+    ${(lv.exit?.tests || []).length ? '<p class="small"><a class="btn" href="#/status">Log or confirm gate tests →</a></p>' : ""}
     ${lv.avoid?.length ? `<h4>Avoid</h4><ul class="avoid">${lv.avoid.map((a) => `<li>${esc(a)}</li>`).join("")}</ul>` : ""}
     </div>
   </section>`;

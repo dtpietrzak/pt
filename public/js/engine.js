@@ -4,6 +4,7 @@ import { initPostureState, applyPosture, postureColor, postureEventFromEvening, 
 import { RANK, worst, clone, addDays, dayDiff, hoursBetween, daysBetweenTs, median, round5, localDate } from "./util.js";
 import { isItemFlagged, sessionFlagEvents, dailyFlagEvents, consecutiveFlagStreak, FLAG_STREAK_TO_REGRESS } from "./pain-flags.js";
 
+export const RULES_VERSION = 2;
 export const EMERGENCY_DEFAULT = ["saddle_numbness", "bladder_bowel_change"];
 export const CLINICIAN_DEFAULT = ["new_leg_weakness", "new_numbness_tingling", "fever_with_back_pain", "unexplained_weight_loss",
   "night_pain_unrelieved", "bilateral_leg_symptoms", "trauma_since_last_checkin", "new_swelling_in_back"];
@@ -175,59 +176,66 @@ export function dailyStatus(evals) {
 // =====================================================================================
 // 2. Session color (plan.md 7.4)
 // =====================================================================================
-/** Session color = worst of the three tests; clean = green, all three present, no blocking modifier. */
+const NON_BLOCKING_MODS = new Set(["poor_sleep", "missing_morning_checkin"]);
+
+/** Session color = worst of any present tests (green if none); missing check-ins and poor sleep never block clean credit. */
 export function combineSessionTests(tests, modifiers = [], cfg) {
   const present = ["exercise", "recovery", "functional"].filter((k) => tests[k]);
-  const final_color = worst(present.map((k) => tests[k]));
-  const blocking = new Set(cfg?.advance?.blocked_by || ["poor_sleep", "illness", "unusual_load", "missing_morning_checkin", "pause_mode"]);
-  const clean = final_color === "green" && present.length === 3 && !modifiers.some((m) => blocking.has(m));
+  const final_color = present.length ? worst(present.map((k) => tests[k])) : "green";
+  const blocking = new Set((cfg?.advance?.blocked_by || ["illness", "unusual_load", "pause_mode"]).filter((m) => !NON_BLOCKING_MODS.has(m)));
+  const clean = final_color === "green" && !modifiers.some((m) => blocking.has(m));
   return { final_color, clean };
 }
 
 /**
  * evaluateSession(session, checkins, evals, cfg, now) -> { status, tests, final_color, clean, modifiers, culprits, checkin_ids, finalized_on }
- * status: "pending" (no post-workout yet) | "provisional" | "final" | "unevaluated"
+ * Missing check-ins never trap or block regular sessions: they finalize immediately unless an orange/red flare is logged.
+ * Gate-test sessions stay provisional until the next-morning check-in (or manual next-day confirm if no flare was logged).
  */
 export function evaluateSession(s, checkins, evals, cfg, now, extraMods = []) {
   const post = checkins.find((c) => c.id === s.post_workout_checkin_id) || checkins.find((c) => c.type === "post_workout" && c.session_id === s.id);
-  if (!post) return { status: "pending", tests: {}, modifiers: [], culprits: [], checkin_ids: [] };
   const D = s.local_date, D1 = addDays(D, 1);
   const on = (type, date) => checkins.filter((c) => c.type === type && c.local_date === date).sort(byTs).pop();
   const night = on("night", D), evening = on("evening", D), morningSame = on("morning", D), morning = on("morning", D1), eveningNext = on("evening", D1);
   const col = (c) => (c ? evals[c.id]?.color : undefined);
-  const tests = { exercise: col(post) };
+  const tests = {};
+  if (post) tests.exercise = col(post);
   if (evening) tests.functional = col(evening);
+  if (night || morning) {
+    let recovery = worst([col(night), col(morning)]);
+    if (morning && RANK[col(morning)] >= RANK.yellow && eveningNext) {
+      if ((eveningNext.data?.pain_peak_today ?? 0) >= 3 || RANK[col(eveningNext)] >= RANK.yellow) recovery = "orange";
+    }
+    tests.recovery = recovery;
+  }
   const mods = new Set(extraMods);
   for (const c of [post, night, evening, morningSame, morning]) for (const m of (c && evals[c.id]?.modifiers) || []) mods.add(m);
-  if (!morningSame) mods.add("missing_morning_checkin");
   const ids = [post, evening, night, morning, eveningNext].filter(Boolean).map((c) => c.id);
-  const endTs = s.ended_at || post.ts;
-  const limit = cfg.missing_data?.session_unevaluated_after_hours ?? 36;
-  let status;
-  if (!morning) {
-    status = hoursBetween(now, endTs) > limit ? "unevaluated" : "provisional";
-    tests.recovery = night ? col(night) : undefined;
-    if (status !== "final") {
-      const r = combineSessionTests(tests, [...mods], cfg);
-      return { status, tests: prune(tests), final_color: r.final_color, clean: false, modifiers: [...mods], culprits: culpritsOf(post, cfg), checkin_ids: ids };
-    }
-  }
-  let recovery = worst([col(night), col(morning)]);
-  let finalized_on = morning.ts;
-  if (RANK[col(morning)] >= RANK.yellow) {
-    // Late rule: wait for the next evening; pain 3+ or yellow+ then means recovery orange.
-    if (!eveningNext) {
-      const st = hoursBetween(now, morning.ts) > limit ? "unevaluated" : "provisional";
-      tests.recovery = recovery;
-      const r = combineSessionTests(tests, [...mods], cfg);
-      return { status: st, tests: prune(tests), final_color: r.final_color, clean: false, modifiers: [...mods], culprits: culpritsOf(post, cfg), checkin_ids: ids };
-    }
-    finalized_on = eveningNext.ts;
-    if ((eveningNext.data?.pain_peak_today ?? 0) >= 3 || RANK[col(eveningNext)] >= RANK.yellow) recovery = "orange";
-  }
-  tests.recovery = recovery;
+  const culprits = post ? culpritsOf(post, cfg) : [];
   const r = combineSessionTests(tests, [...mods], cfg);
-  return { status: "final", tests: prune(tests), final_color: r.final_color, clean: r.clean, modifiers: [...mods], culprits: culpritsOf(post, cfg), checkin_ids: ids, finalized_on };
+  let final_color = r.final_color;
+  let clean = r.clean;
+  const sameMorningColor = col(morningSame);
+  if (sameMorningColor === "orange" || sameMorningColor === "red") {
+    if (RANK[sameMorningColor] > RANK[final_color]) final_color = sameMorningColor;
+    clean = false;
+  }
+
+  if (s.template === "gate_test") {
+    const anyFlare = [col(post), col(evening), col(night), sameMorningColor, col(morning), col(eveningNext)]
+      .some((c) => c === "orange" || c === "red");
+    if (anyFlare) {
+      const flareCol = worst([col(post), col(evening), col(night), sameMorningColor, col(morning), col(eveningNext)].filter(Boolean));
+      return { status: "final", tests: prune(tests), final_color: flareCol, clean: false, modifiers: [...mods], culprits, checkin_ids: ids, finalized_on: morning?.ts || evening?.ts || post?.ts || s.ended_at };
+    }
+    if (morning) {
+      return { status: "final", tests: prune(tests), final_color, clean, modifiers: [...mods], culprits, checkin_ids: ids, finalized_on: morning.ts };
+    }
+    return { status: "provisional", tests: prune(tests), final_color, clean: false, modifiers: [...mods], culprits, checkin_ids: ids };
+  }
+
+  const finalized_on = morning?.ts || post?.ts || s.ended_at;
+  return { status: "final", tests: prune(tests), final_color, clean, modifiers: [...mods], culprits, checkin_ids: ids, finalized_on };
 }
 const prune = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v));
 function culpritsOf(post, cfg) {
@@ -286,6 +294,7 @@ export function initState(levelsDoc, levelId, opts = {}) {
       processed_sessions: [], processed_days: [], seen_checkins: [], orange_dates: [],
       level_started_on: opts.now ? localDate(opts.now) : null, layoff_anchor: null, layoff_step_for: null,
       settle_since: levelId === "L0" ? opts.now || null : null, baseline_proposals: [], start_date: opts.now ? localDate(opts.now) : null,
+      rules_version: RULES_VERSION, item_holds: {}, gate_test_dates: {},
     },
   };
 }
@@ -344,8 +353,9 @@ const lockOff = (s, cfg) => { s.lock = { easy_dose: false, clean_required: cfg?.
  */
 export function applySessionFinal(state, levelsDoc, ev, opts = {}) {
   const cfg = opts.config;
-  const cap = opts.cap ?? cfg?.advance?.max_item_changes_per_finalized_session ?? 3;
+  const cap = typeof opts.cap === "number" ? opts.cap : Infinity;
   const s = clone(state);
+  s.x.item_holds ||= {};
   const L = levelsMap(levelsDoc);
   const level = L[s.level_id];
   const items = Object.fromEntries(level.items.map((i) => [i.item_key, i]));
@@ -364,9 +374,15 @@ export function applySessionFinal(state, levelsDoc, ev, opts = {}) {
 
   const flagged = new Set(ev.flagged || []);
   const streaks = ev.flag_streaks || {};
+  const evDate = ev.ts ? localDate(ev.ts) : null;
   if (ev.color === "green" && ev.clean) {
     s.consecutive_yellow_sessions = 0;
-    for (const k of keys) if (!flagged.has(k)) s.item_state[k].clean_exposures++;
+    for (const k of keys) {
+      if (!flagged.has(k)) {
+        s.item_state[k].clean_exposures++;
+        delete s.x.item_holds[k];
+      }
+    }
     const req = s.lock.easy_dose ? s.lock.clean_required : (cfg?.advance?.clean_exposures_required ?? 2);
     const paused = s.x.need_clean_after_pause > 0;
     const elig = paused ? [] : keys.filter((k) => {
@@ -376,11 +392,16 @@ export function applySessionFinal(state, levelsDoc, ev, opts = {}) {
     });
     if (paused) s.x.need_clean_after_pause--;
     elig.sort((a, b) => (items[b].target_rung - s.item_state[b].rung) - (items[a].target_rung - s.item_state[a].rung) || order[a] - order[b]);
-    const picked = []; let barbell = false;
-    for (const k of elig) {
-      if (picked.length === cap) break;
-      if (items[k].exercise_id.startsWith("EX_BARBELL")) { if (barbell) continue; barbell = true; }
-      picked.push(k);
+    let picked;
+    if (Number.isFinite(cap)) {
+      picked = []; let barbell = false;
+      for (const k of elig) {
+        if (picked.length === cap) break;
+        if (items[k].exercise_id.startsWith("EX_BARBELL")) { if (barbell) continue; barbell = true; }
+        picked.push(k);
+      }
+    } else {
+      picked = elig;
     }
     const changes = picked.map((k) => {
       const st = s.item_state[k];
@@ -404,7 +425,10 @@ export function applySessionFinal(state, levelsDoc, ev, opts = {}) {
   } else if (ev.color === "green") {
     L_("R13", "none", "Green but not clean (missing test or an advance-blocking modifier): nothing advances.");
   } else if (ev.color === "yellow") {
-    for (const k of keys) s.item_state[k].clean_exposures = 0;
+    for (const k of keys) {
+      s.item_state[k].clean_exposures = 0;
+      s.x.item_holds[k] = { reason: "Held: yellow check-in", date: evDate };
+    }
     s.consecutive_yellow_sessions++; if (isStrength) s.level_clean_streak = 0;
     out.outcome = "hold";
     if (s.consecutive_yellow_sessions >= (cfg?.hold?.consecutive_yellow_sessions_to_regress_one_step ?? 3)) {
@@ -414,6 +438,7 @@ export function applySessionFinal(state, levelsDoc, ev, opts = {}) {
       L_("R4", "regress_step", "Third yellow session in a row: stall, undo the last advance group.", popped.map(rev));
     } else L_("R4", "hold", "Yellow session: hold the same dose; exposures for these items reset.");
   } else if (ev.color === "orange") {
+    for (const k of keys) s.x.item_holds[k] = { reason: "Held: orange flare", date: evDate };
     const r = applyOrange(s, levelsDoc, { ts: ev.ts, culprits: ev.culprits || [], session_id: ev.session_id, color: "orange", probation, alreadyCounted: ev.alreadyCounted }, cfg);
     Object.assign(out, r.out); log.push(...r.log);
   }
@@ -427,10 +452,12 @@ export function applySessionFinal(state, levelsDoc, ev, opts = {}) {
       if (streak >= FLAG_STREAK_TO_REGRESS && st.rung > start) {
         const c = { item_key: k, from_rung: st.rung, to_rung: st.rung - 1 };
         st.rung -= 1;
+        s.x.item_holds[k] = { reason: `Stepped back: unexpected pain flagged ${streak}× in a row`, date: evDate };
         out.outcome = "regress_step";
         out.popped = [...(out.popped || []), k];
         L_("R17", "regress_step", `Unexpected pain flagged in ${streak} sessions in a row: ${it.exercise_id} stepped back one rung.`, [c]);
       } else {
+        s.x.item_holds[k] = { reason: "Held: unexpected pain flag", date: evDate };
         if (out.outcome === "none") out.outcome = "hold";
         L_("R17", "hold", `Unexpected pain flagged: ${it.exercise_id} will not advance this time.`);
       }
@@ -537,15 +564,89 @@ export function regressLevel(s, levelsDoc, ts, why, cfg) {
  * docs: { levels, tests }
  * Idempotent: already-processed sessions/days/check-ins are skipped via state.x.
  */
+/**
+ * One-time retroactive re-score migration for states saved under rules_version < RULES_VERSION.
+ * Replays existing logged days and sessions on the current level from scratch without touching raw logged data.
+ */
+export function rescoreState(prev, data, docs, cfg, now, newId = defaultId()) {
+  const floorCandidates = [
+    prev.x?.level_started_on,
+    prev.x?.restarted_at ? localDate(prev.x.restarted_at) : null,
+  ].filter(Boolean).sort();
+  const floorDate = floorCandidates.pop() || prev.x?.start_date || null;
+
+  const fresh = initState(docs.levels, prev.level_id, { now, baselines: prev.baselines });
+  fresh.plan_version = prev.plan_version ?? fresh.plan_version;
+  if (prev.posture_cycle) fresh.posture_cycle = clone(prev.posture_cycle);
+  if (prev.gate_tests) fresh.gate_tests = clone(prev.gate_tests);
+  fresh.red = clone(prev.red || fresh.red);
+  fresh.settle = clone(prev.settle || fresh.settle);
+  fresh.level_regress_events = clone(prev.level_regress_events || []);
+  fresh.incident_log = clone(prev.incident_log || []);
+  fresh.clinician_recommended = !!prev.clinician_recommended;
+  fresh.x.start_date = floorDate;
+  fresh.x.level_started_on = prev.x?.level_started_on || floorDate;
+  fresh.x.layoff_anchor = prev.x?.layoff_anchor || fresh.x.level_started_on;
+  if (prev.x?.restarted_at) fresh.x.restarted_at = prev.x.restarted_at;
+  fresh.x.seen_checkins = [...(prev.x?.seen_checkins || [])];
+  fresh.x.gate_test_dates = clone(prev.x?.gate_test_dates || {});
+  fresh.x.rules_version = RULES_VERSION;
+
+  const prevSessions = (data.sessions || []).filter((ss) => {
+    if (ss.level_id && ss.level_id !== prev.level_id) return false;
+    if (floorDate && ss.local_date < floorDate) return false;
+    return true;
+  });
+  const prevDays = {};
+  for (const [d, rec] of Object.entries(data.days || {})) {
+    if (rec?.level_id && rec.level_id !== prev.level_id) continue;
+    if (floorDate && d < floorDate) continue;
+    prevDays[d] = rec;
+  }
+  const replayData = {
+    ...data,
+    sessions: prevSessions,
+    days: prevDays,
+    _skipPostureDays: new Set(prev.x?.processed_days || []),
+  };
+  const r = runEngine(fresh, replayData, docs, cfg, now, newId);
+  // Keep older-level processed IDs/dates so they are never reprocessed later.
+  const mergedS = new Set([...(prev.x?.processed_sessions || []), ...(r.state.x.processed_sessions || [])]);
+  const mergedD = new Set([...(prev.x?.processed_days || []), ...(r.state.x.processed_days || [])]);
+  r.state.x.processed_sessions = [...mergedS];
+  r.state.x.processed_days = [...mergedD];
+  r.state.x.rules_version = RULES_VERSION;
+
+  // Keep decision log concise: one summary note plus any major outcome (e.g. promote or red).
+  const major = r.log.filter((e) => e.outcome === "promote" || e.outcome === "red");
+  const summary = {
+    id: newId(),
+    ts: now,
+    rule_id: "R5",
+    outcome: "none",
+    session_id: null,
+    message: "Re-scored past workouts and daily logs under the simplified progression rules.",
+  };
+  return { ...r, log: [summary, ...major] };
+}
+
 export function runEngine(state, data, docs, cfg, now, newId = defaultId()) {
+  if ((state.x?.rules_version ?? 1) < RULES_VERSION) {
+    if (state.mode === "active") return rescoreState(state, data, docs, cfg, now, newId);
+    const stamped = clone(state);
+    stamped.x = { ...(stamped.x || {}), rules_version: RULES_VERSION, item_holds: stamped.x?.item_holds || {}, gate_test_dates: stamped.x?.gate_test_dates || {} };
+    return runEngine(stamped, data, docs, cfg, now, newId);
+  }
   let s = clone(state);
+  s.x.item_holds ||= {};
+  s.x.gate_test_dates ||= {};
   const log = [];
   const push = (e) => log.push({ id: newId(), ts: now, ...e, session_id: e.session_id ?? null });
   const checkins = [...(data.checkins || [])].sort(byTs);
   const B = s.baselines;
   const evals = evaluateAll(checkins, B, cfg);
   const settings = data.settings || {};
-  const cap = settings.cap ?? cfg.advance.max_item_changes_per_finalized_session;
+  const skipPostureDays = data._skipPostureDays || null;
 
   // (1) red scan on check-ins not seen before
   const seen = new Set(s.x.seen_checkins);
@@ -573,13 +674,13 @@ export function runEngine(state, data, docs, cfg, now, newId = defaultId()) {
   for (const ss of data.sessions || []) {
     const e = evaluateSession(ss, checkins, evals, cfg, now, ss.modifiers?.filter((m) => m === "pause_mode") || []);
     sessEvals[ss.id] = e;
-    if (!processedS.has(ss.id) && (e.status === "final" || e.status === "unevaluated")) timeline.push({ kind: "session", date: ss.local_date, k: 0, ss, e });
+    if (!processedS.has(ss.id) && e.status === "final") timeline.push({ kind: "session", date: ss.local_date, k: 0, ss, e });
   }
-  const dates = Object.keys(daily).sort();
+  const dates = [...new Set([...Object.keys(daily), ...Object.keys(data.days || {})])].sort();
   for (const d of dates) {
     if (processedD.has(d) || (s.x.start_date && d < s.x.start_date)) continue;
     const nextMorning = checkins.some((c) => c.type === "morning" && c.local_date === addDays(d, 1));
-    if (nextMorning || dayDiff(today, d) >= 2) timeline.push({ kind: "day", date: d, k: 1 });
+    if (nextMorning || d < today) timeline.push({ kind: "day", date: d, k: 1 });
   }
   timeline.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.k - b.k));
 
@@ -587,10 +688,10 @@ export function runEngine(state, data, docs, cfg, now, newId = defaultId()) {
     if (s.mode === "red_stop") break;
     if (t.kind === "session") {
       processedS.add(t.ss.id);
-      s = processSession(s, t.ss, t.e, docs, cfg, cap, push, daily, data);
+      s = processSession(s, t.ss, t.e, docs, cfg, push, daily, data);
     } else {
       processedD.add(t.date);
-      s = processDay(s, t.date, data, daily, evals, checkins, docs, cfg, push);
+      s = processDay(s, t.date, data, daily, evals, checkins, docs, cfg, push, { skipPosture: !!skipPostureDays?.has(t.date) });
     }
   }
   s.x.processed_sessions = [...processedS];
@@ -632,42 +733,44 @@ function sessionFlagInfo(ss, data) {
   return { flagged, flag_streaks };
 }
 
-function processSession(s, ss, e, docs, cfg, cap, push, daily, data) {
-  if (e.status === "unevaluated") {
-    push({ rule_id: "R13", outcome: "none", session_id: ss.id, message: `Session ${ss.local_date} (${ss.template}) unevaluated: next-morning check-in missing for 36 h. Nothing advances on it.` });
-    return s;
-  }
+function processSession(s, ss, e, docs, cfg, push, daily, data) {
   if (s.mode === "paused") {
     push({ rule_id: "R12", outcome: "none", color: e.final_color, session_id: ss.id, message: "Paused: session logged, no advance or regress." });
     return s;
   }
-  if (ss.template === "gate_test") return processGateSession(s, ss, e, push);
+  if (ss.template === "gate_test") return processGateSession(s, ss, e, push, daily);
   if (ss.level_id && ss.level_id !== s.level_id) {
     push({ rule_id: "R13", outcome: "none", color: e.final_color, session_id: ss.id, message: `Session from ${ss.level_id} finalized after a level change; not applied.` });
     return s;
   }
+  const dayCol = daily?.[ss.local_date]?.color;
+  const effColor = (dayCol === "orange" || dayCol === "red") && RANK[dayCol] > RANK[e.final_color || "green"] ? dayCol : e.final_color;
+  const effClean = effColor === "green" && e.clean;
   // Orange dedupe: one orange event per date episode (session day or its next morning).
   const dates = [ss.local_date, addDays(ss.local_date, 1)];
-  const alreadyCounted = e.final_color === "orange" && dates.some((d) => s.x.orange_dates.includes(d));
+  const alreadyCounted = (effColor === "orange" || effColor === "red") && dates.some((d) => s.x.orange_dates.includes(d));
   const items = ss.items.filter((i) => i.completed !== false && !i.skipped).map((i) => i.item_key);
-  const r = applySessionFinal(s, docs.levels, { color: e.final_color === "red" ? "orange" : e.final_color, clean: e.clean, items, culprits: e.culprits, ts: e.finalized_on || ss.ended_at, session_id: ss.id, template: ss.template, alreadyCounted, ...sessionFlagInfo(ss, data) }, { config: cfg, cap });
-  if (e.final_color === "orange" && !alreadyCounted) r.state.x.orange_dates.push(ss.local_date);
+  const r = applySessionFinal(s, docs.levels, { color: effColor === "red" ? "orange" : effColor, clean: effClean, items, culprits: e.culprits, ts: e.finalized_on || ss.ended_at, session_id: ss.id, template: ss.template, alreadyCounted, ...sessionFlagInfo(ss, data) }, { config: cfg });
+  if ((effColor === "orange" || effColor === "red") && !alreadyCounted) r.state.x.orange_dates.push(ss.local_date);
   for (const l of r.log) push({ ...l, checkin_ids: e.checkin_ids });
   return r.state;
 }
 
-function processGateSession(s, ss, e, push) {
-  const recoveryGreen = e.tests.recovery === "green";
+function processGateSession(s, ss, e, push, daily) {
+  const D = ss.local_date, D1 = addDays(D, 1);
+  const flare = e.final_color === "orange" || e.final_color === "red"
+    || daily?.[D]?.color === "orange" || daily?.[D]?.color === "red"
+    || daily?.[D1]?.color === "orange" || daily?.[D1]?.color === "red";
   for (const g of ss.gate_results || []) {
     const t = s.gate_tests[g.test_id];
     if (!t || t.status === "pass_confirmed") continue;
     if (t.status === "pass_provisional" && t.session_id === ss.id) {
-      if (recoveryGreen && e.final_color !== "orange") {
+      if (!flare) {
         t.status = "pass_confirmed";
-        push({ rule_id: "R10", outcome: "none", color: e.final_color, session_id: ss.id, message: `Gate test ${g.test_id} confirmed by a green next morning.` });
+        push({ rule_id: "R10", outcome: "none", color: e.final_color, session_id: ss.id, message: `Gate test ${g.test_id} confirmed (no orange/red flare the next morning).` });
       } else {
-        t.status = "fail"; t.retest_after_clean_sessions = 2;
-        push({ rule_id: "R10", outcome: "none", color: e.final_color, session_id: ss.id, message: `Gate test ${g.test_id} not confirmed (next morning not green). Retest after 2 clean sessions.` });
+        t.status = "fail"; t.retest_after_clean_sessions = 0;
+        push({ rule_id: "R10", outcome: "none", color: "orange", session_id: ss.id, message: `Gate test ${g.test_id} not confirmed (orange/red flare logged). Retest when ready.` });
       }
     }
   }
@@ -680,13 +783,16 @@ export function recordGateResults(state, session, levelsDoc, testsDoc, postEval)
   const s = clone(state);
   const level = levelById(levelsDoc, s.level_id);
   const msgs = [];
+  s.x ||= {};
+  s.x.gate_test_dates ||= {};
   for (const g of session.gate_results || []) {
     const lt = level.exit.tests.find((t) => t.test_id === g.test_id);
     if (!lt) continue;
     const passed = gatePass(g, lt.threshold, postEval);
     g.passed = passed;
-    s.gate_tests[g.test_id] = { status: passed ? "pass_provisional" : "fail", value: g.value ?? null, session_id: session.id, retest_after_clean_sessions: passed ? 0 : 2 };
-    msgs.push({ rule_id: "R10", outcome: "none", session_id: session.id, message: `Gate test ${g.test_id}: ${passed ? "provisional pass (confirm with a green next morning)" : "not passed; retest after 2 clean sessions"}.` });
+    s.gate_tests[g.test_id] = { status: passed ? "pass_provisional" : "fail", value: g.value ?? null, session_id: session.id, retest_after_clean_sessions: 0 };
+    if (passed) s.x.gate_test_dates[g.test_id] = session.local_date;
+    msgs.push({ rule_id: "R10", outcome: "none", session_id: session.id, message: `Gate test ${g.test_id}: ${passed ? "provisional pass (confirms tomorrow with no flare)" : "not passed; retest when ready"}.` });
   }
   return { state: s, log: msgs };
 }
@@ -700,7 +806,8 @@ export function gatePass(g, threshold, postEval) {
 }
 
 
-function applyDailyPainFlags(s, level, data, d, dlog, walkItem, push) {
+function applyDailyPainFlags(s, level, data, d, dlog, walkItem, walkDone, push) {
+  s.x.item_holds ||= {};
   const dailyItems = (level.items || []).filter((i) => i.block === "daily_core" || i.block === "daily_mobility");
   for (const it of dailyItems) {
     if (!(dlog?.checklist || []).some((c) => c.item_key === it.item_key && c.done)) continue;
@@ -713,40 +820,51 @@ function applyDailyPainFlags(s, level, data, d, dlog, walkItem, push) {
     if (streak >= FLAG_STREAK_TO_REGRESS && st.rung > start) {
       const c = { item_key: it.item_key, from_rung: st.rung, to_rung: st.rung - 1 };
       st.rung -= 1;
+      s.x.item_holds[it.item_key] = { reason: `Stepped back: unexpected pain flagged ${streak}× in a row`, date: d };
       push({ rule_id: "R17", outcome: "regress_step", message: `Unexpected pain flagged in ${streak} days in a row: ${it.exercise_id} stepped back one rung.`, changes: [c] });
     } else {
+      s.x.item_holds[it.item_key] = { reason: "Held: unexpected pain flag", date: d };
       push({ rule_id: "R17", outcome: "hold", message: `Unexpected pain flagged: ${it.exercise_id} will not advance this time.` });
     }
   }
-  if (walkItem && s.walk && (dlog?.walk_min ?? 0) > 0 && isItemFlagged(dlog, walkItem.item_key)) {
+  if (walkItem && s.walk && walkDone && isItemFlagged(dlog, walkItem.item_key)) {
+    const st = s.item_state[walkItem.item_key];
     const streak = consecutiveFlagStreak(dailyFlagEvents(walkItem, data.days, d));
-    const startMin = walkItem.rungs[walkItem.start_rung ?? 0]?.time_min ?? 5;
-    if (streak >= FLAG_STREAK_TO_REGRESS && s.walk.current_min > startMin) {
+    const startRung = walkItem.start_rung ?? 0;
+    const startMin = walkItem.rungs[startRung]?.time_min ?? 5;
+    if (st) st.clean_exposures = 0;
+    s.walk.clean_days = 0;
+    if (streak >= FLAG_STREAK_TO_REGRESS && ((st && st.rung > startRung) || s.walk.current_min > startMin)) {
       const from = s.walk.current_min;
-      s.walk.current_min = Math.max(startMin, s.walk.current_min - 5);
-      s.walk.clean_days = 0;
-      const st = s.item_state[walkItem.item_key];
-      if (st) { let r = 0; walkItem.rungs.forEach((g, n) => { if ((g.time_min ?? 0) <= s.walk.current_min) r = n; }); st.rung = r; }
+      if (st && st.rung > startRung) {
+        st.rung -= 1;
+        s.walk.current_min = walkItem.rungs[st.rung]?.time_min ?? Math.max(startMin, s.walk.current_min - 5);
+      } else {
+        s.walk.current_min = Math.max(startMin, s.walk.current_min - 5);
+      }
+      s.x.item_holds[walkItem.item_key] = { reason: `Stepped back: unexpected pain flagged ${streak}× in a row`, date: d };
       push({ rule_id: "R17", outcome: "regress_step", message: `Unexpected pain flagged in ${streak} days in a row: walking ${from} → ${s.walk.current_min} min.` });
     } else {
+      s.x.item_holds[walkItem.item_key] = { reason: "Held: unexpected pain flag", date: d };
       push({ rule_id: "R17", outcome: "hold", message: "Unexpected pain flagged: walking will not advance this time." });
     }
   }
 }
 
-function processDay(s, d, data, daily, evals, checkins, docs, cfg, push) {
+function processDay(s, d, data, daily, evals, checkins, docs, cfg, push, opts = {}) {
   const L = levelsMap(docs.levels);
   const level = L[s.level_id];
   const day = daily[d];
   const status = day?.color || null;
   const nextM = checkins.filter((c) => c.type === "morning" && c.local_date === addDays(d, 1)).pop();
-  const nextMorningGreen = nextM ? evals[nextM.id].color === "green" : false;
+  const nextMorningColor = nextM ? evals[nextM.id].color : null;
+  const isFlareDay = status === "orange" || status === "red" || nextMorningColor === "orange" || nextMorningColor === "red";
   const dlog = data.days?.[d];
   const evening = checkins.filter((c) => c.type === "evening" && c.local_date === d).pop();
   if (s.mode === "paused") return s;
 
   // R16 work posture-cycle doses: after the evening check-in, on days work mode was used. Held at the flare preset while in settle mode.
-  if (evening && evening.data?.posture_cycle?.work_mode_used && postureConfig() && s.mode !== "settle" && s.mode !== "red_stop") {
+  if (!opts.skipPosture && evening && evening.data?.posture_cycle?.work_mode_used && postureConfig() && s.mode !== "settle" && s.mode !== "red_stop") {
     if (!s.posture_cycle) s.posture_cycle = initPostureState(postureConfig(), s.level_id);
     const sr = standingRatio(evening.data, s.baselines);
     const standColor = sr === null ? null : sr >= cfg.standing.green_ratio - 1e-9 ? "green" : sr >= cfg.standing.orange_ratio - 1e-9 ? "yellow" : "orange";
@@ -790,51 +908,65 @@ function processDay(s, d, data, daily, evals, checkins, docs, cfg, push) {
     }
   }
 
-  // R6 core track
-  const core = level.items.filter((i) => i.block === "daily_core");
-  const coreDone = core.length > 0 && dlog && core.filter((i) => !i.optional).every((i) => dlog.checklist?.some((c) => c.item_key === i.item_key && c.done));
-  if (coreDone && status === "green" && nextMorningGreen) {
-    s.core_clean_days++;
-    if (s.core_clean_days >= (cfg.advance.core_clean_days_required ?? 3)) {
-      s.core_clean_days = 0;
-      const order = Object.fromEntries(level.items.map((i, n) => [i.item_key, n]));
-      const elig = core.filter((i) => {
-        const st = s.item_state[i.item_key];
-        return st && !st.held_out && !isItemFlagged(dlog, i.item_key) && st.rung < i.target_rung && (i.requires || []).every((r) => { const ri = level.items.find((x) => x.item_key === r); return ri && s.item_state[r]?.rung === ri.target_rung; });
-      }).sort((a, b) => (b.target_rung - s.item_state[b.item_key].rung) - (a.target_rung - s.item_state[a.item_key].rung) || order[a.item_key] - order[b.item_key]);
-      if (elig.length) {
-        const it = elig[0], st = s.item_state[it.item_key];
+  // R6 independent per-item daily core & mobility progression (no 3-all-green-days / 1-item bottleneck)
+  s.x.item_holds ||= {};
+  const req = s.lock.easy_dose ? s.lock.clean_required : (cfg?.advance?.clean_exposures_required ?? 2);
+  const dailyProg = level.items.filter((i) => i.block === "daily_core" || i.block === "daily_mobility");
+  if (!isFlareDay && dlog) {
+    const coreChanges = [];
+    for (const it of dailyProg) {
+      const done = (dlog.checklist || []).some((c) => c.item_key === it.item_key && c.done);
+      if (!done || isItemFlagged(dlog, it.item_key)) continue;
+      const st = s.item_state[it.item_key];
+      if (!st) continue;
+      st.clean_exposures++;
+      delete s.x.item_holds[it.item_key];
+      const reqsMet = (it.requires || []).every((r) => { const ri = level.items.find((x) => x.item_key === r); return ri && s.item_state[r]?.rung === ri.target_rung; });
+      if (!st.held_out && st.rung < it.target_rung && st.clean_exposures >= req && reqsMet) {
         const c = { item_key: it.item_key, from_rung: st.rung, to_rung: st.rung + 1 };
-        st.rung++; st.last_bump_session_id = null;
-        s.advance_stack.push({ event_id: `C${s.advance_stack.length + 1}`, session_id: null, track: "core", changes: [c] });
-        push({ rule_id: "R6", outcome: "advance", color: "green", message: `3 clean core days: ${it.exercise_id} up one rung.`, changes: [c] });
+        st.rung++; st.clean_exposures = 0; st.last_bump_session_id = null;
+        coreChanges.push(c);
       }
     }
-  } else if (status !== "green" || !coreDone || !nextMorningGreen) s.core_clean_days = 0;
-
-  // R7 walking track
-  const walkItem = level.items.find((i) => i.block === "walking");
-  if (walkItem && s.walk) {
-    const cap = walkItem.rungs[walkItem.target_rung]?.time_min ?? s.walk.current_min;
-    const walked = Math.max(dlog?.walk_min ?? 0, evening?.data?.walk_min ?? 0);
-    const walkFlagged = isItemFlagged(dlog, walkItem.item_key);
-    if (status === "green" && walked >= s.walk.current_min && !walkFlagged) {
-      s.walk.clean_days++;
-      if (s.walk.clean_days >= (cfg.advance.walk_clean_days_required ?? 3)) {
-        s.walk.clean_days = 0;
-        if (s.walk.current_min < cap) {
-          const from = s.walk.current_min;
-          s.walk.current_min = Math.min(cap, s.walk.current_min + 5);
-          push({ rule_id: "R7", outcome: "advance", color: "green", message: `3 green days with the walking target met: walking ${from} → ${s.walk.current_min} min.` });
-        }
+    if (coreChanges.length) {
+      s.advance_stack.push({ event_id: `C${s.advance_stack.length + 1}`, session_id: null, track: "core", changes: coreChanges });
+      const names = coreChanges.map((c) => level.items.find((i) => i.item_key === c.item_key)?.exercise_id || c.item_key).join(", ");
+      push({ rule_id: "R6", outcome: "advance", color: status || "green", message: `Clean daily completions: ${names} up one rung.`, changes: coreChanges });
+    }
+  } else if (isFlareDay && dlog) {
+    for (const it of dailyProg) {
+      if ((dlog.checklist || []).some((c) => c.item_key === it.item_key && c.done)) {
+        s.x.item_holds[it.item_key] = { reason: status === "red" || nextMorningColor === "red" ? "Held: red flag" : "Held: orange flare", date: d };
       }
-    } else if (status !== "green") s.walk.clean_days = 0;
-    // keep the walking item's rung in step with the walking minutes
-    const st = s.item_state[walkItem.item_key];
-    if (st) { let r = 0; walkItem.rungs.forEach((g, n) => { if ((g.time_min ?? 0) <= s.walk.current_min) r = n; }); st.rung = r; }
+    }
   }
 
-  applyDailyPainFlags(s, level, data, d, dlog, walkItem, push);
+  // R7 independent walking progression: checking off the walk item counts (no minutes box required)
+  const walkItem = level.items.find((i) => i.block === "walking");
+  const walkChecked = !!(walkItem && (dlog?.checklist || []).some((c) => c.item_key === walkItem.item_key && c.done));
+  const walked = Math.max(dlog?.walk_min ?? 0, evening?.data?.walk_min ?? 0);
+  const walkDone = !!(walkItem && (walkChecked || (s.walk?.current_min > 0 ? walked >= s.walk.current_min : walked > 0)));
+  if (walkItem && s.walk) {
+    const st = s.item_state[walkItem.item_key];
+    const walkFlagged = isItemFlagged(dlog, walkItem.item_key);
+    if (!isFlareDay && walkDone && !walkFlagged && st) {
+      st.clean_exposures++;
+      s.walk.clean_days = st.clean_exposures;
+      delete s.x.item_holds[walkItem.item_key];
+      if (!st.held_out && st.rung < walkItem.target_rung && st.clean_exposures >= req) {
+        const from = s.walk.current_min;
+        st.rung++; st.clean_exposures = 0; s.walk.clean_days = 0;
+        s.walk.current_min = walkItem.rungs[Math.min(st.rung, walkItem.rungs.length - 1)]?.time_min ?? s.walk.current_min;
+        push({ rule_id: "R7", outcome: "advance", color: status || "green", message: `${req} clean walks: walking ${from} → ${s.walk.current_min} min.` });
+      }
+    } else if (isFlareDay && st) {
+      st.clean_exposures = 0;
+      s.walk.clean_days = 0;
+      if (walkDone) s.x.item_holds[walkItem.item_key] = { reason: status === "red" || nextMorningColor === "red" ? "Held: red flag" : "Held: orange flare", date: d };
+    }
+  }
+
+  applyDailyPainFlags(s, level, data, d, dlog, walkItem, walkDone, push);
 
   // R9 settle exit
   if (s.mode === "settle") {
@@ -877,19 +1009,9 @@ function gates(s, docs, cfg, push, now) {
   const level = levelById(docs.levels, s.level_id);
   if (!level || s.level_id === "L0") return s;
   const exit = level.exit || {};
-  const atTarget = level.items.filter((i) => !i.optional && i.block !== "relief")
-    .every((i) => s.item_state[i.item_key] && s.item_state[i.item_key].rung >= i.target_rung && !s.item_state[i.item_key].held_out);
-  const streakOk = s.level_clean_streak >= (exit.clean_streak_sessions ?? 0);
-  if (atTarget && streakOk && !s.gate_pending) {
-    s.gate_pending = true;
-    push({ rule_id: "R10", outcome: "gate_pending", message: `${s.level_id} criteria met (clean streak ${s.level_clean_streak}, all items at target). Gate tests are next.` });
-  }
-  if (!s.gate_pending) return s;
-  const tests = exit.tests || [];
-  const done = tests.every((t) => {
-    const g = s.gate_tests[t.test_id];
-    return g && (g.status === "pass_confirmed" || (t.optional && g.status === "skipped_optional"));
-  });
+  const tests = (exit.tests || []).filter((t) => !t.optional);
+  if (!tests.length) return s;
+  const done = tests.every((t) => s.gate_tests[t.test_id]?.status === "pass_confirmed");
   if (!done) return s;
   const idx = docs.levels.levels.findIndex((l) => l.id === s.level_id);
   const next = docs.levels.levels[idx + 1];
@@ -902,7 +1024,7 @@ function gates(s, docs, cfg, push, now) {
   s.probation_sessions_remaining = cfg.promotion_probation_sessions ?? 2; s.level_clean_streak = 0;
   s.gate_tests = gateTestsFor(next); s.gate_pending = false; s.consecutive_yellow_sessions = 0;
   s.walk = { current_min: walkStart(next, s.item_state), clean_days: 0 }; s.core_clean_days = 0;
-  s.x.level_started_on = localDate(now); s.x.layoff_anchor = localDate(now); s.x.step_regressed = false;
+  s.x.level_started_on = localDate(now); s.x.layoff_anchor = localDate(now); s.x.step_regressed = false; s.x.item_holds = {}; s.x.gate_test_dates = {};
   push({ rule_id: "R10", outcome: "promote", message: `Promoted to ${next.id} (${next.name}). Probation: the first 2 sessions must not be orange.` });
   return s;
 }
@@ -999,6 +1121,25 @@ export function manualEvent(state, levelsDoc, cfg, ev, now, newId = defaultId())
     push({ rule_id: "R12", outcome: "none", message: "Resumed: one clean session is needed before any advance." });
   } else if (ev.type === "skip_optional_test") {
     if (s.gate_tests[ev.test_id]) { s.gate_tests[ev.test_id].status = "skipped_optional"; push({ rule_id: "R10", outcome: "none", message: `Optional test ${ev.test_id} skipped: ${ev.note || "no reason given"}.` }); }
+  } else if (ev.type === "confirm_gates" && s.mode === "active") {
+    const today = localDate(now);
+    const daily = ev.daily || {};
+    const sessionDates = ev.sessionDates || {};
+    for (const [testId, g] of Object.entries(s.gate_tests || {})) {
+      if (g.status !== "pass_provisional") continue;
+      const testDate = s.x?.gate_test_dates?.[testId] || sessionDates[g.session_id] || null;
+      if (testDate && testDate >= today) continue;
+      const checkDates = [testDate, testDate ? addDays(testDate, 1) : null, today].filter(Boolean);
+      const hasFlare = checkDates.some((d) => daily[d]?.color === "orange" || daily[d]?.color === "red");
+      if (hasFlare) {
+        g.status = "fail";
+        g.retest_after_clean_sessions = 0;
+        push({ rule_id: "R10", outcome: "none", color: "orange", session_id: g.session_id ?? null, message: `Gate test ${testId} not confirmed (orange/red flare logged). Retest when ready.` });
+      } else {
+        g.status = "pass_confirmed";
+        push({ rule_id: "R10", outcome: "none", color: "green", session_id: g.session_id ?? null, message: `Gate test ${testId} confirmed the next day (no flare logged).` });
+      }
+    }
   }
   return { state: s, log };
 }

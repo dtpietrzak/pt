@@ -76,7 +76,6 @@ export function renderSettings(ctx, main) {
     </section>
     <section class="card"><div class="card-head"><h3>Pacing</h3></div>
       <div class="card-body">
-      <label class="field">Max items advanced per session<input type="number" name="cap" min="1" max="6" value="${p.settings?.max_item_changes_per_finalized_session ?? 3}"></label>
       <label class="field">Clean sessions needed to advance<input type="number" name="clean_req" min="1" max="6" value="${p.settings?.clean_exposures_required ?? 2}"></label>
       <label class="toggle"><input type="checkbox" name="layoff" ${p.settings?.layoff_rule_enabled !== false ? "checked" : ""}><span>Layoff rule (step back after 10 days without a strength session)</span></label>
       </div>
@@ -190,7 +189,6 @@ async function saveSettings(ctx, ev) {
   p.baselines = nb;
   p.settings = {
     ...p.settings,
-    max_item_changes_per_finalized_session: Math.min(6, Math.max(1, +f.get("cap") || 3)),
     clean_exposures_required: Math.max(1, +f.get("clean_req") || 2),
     layoff_rule_enabled: f.get("layoff") === "on",
     posture_cycle: {

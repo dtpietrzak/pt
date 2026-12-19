@@ -3,7 +3,6 @@
 import { evaluateAll, dailyMap } from "../engine.js";
 import { localDate, localTime, ulid } from "../util.js";
 import { checklist, dueNow, buildCheckIn, formFromCheckIn, summaryLine, redGuidance, tidyReasons, RED_FLAGS, TYPES, LABEL, noFlags, PAIN_CONTEXT, painContextLabel, eveningFromLogs, keepEveningPressure, eveningLogsNote, morningTrend, eveningTrend } from "../checkins.js";
-import { forcedRestFromReliefLogs } from "../relief.js";
 import { recordGate, evaluate, engineConfig, templateItems, buildSession, clearRed } from "../pipeline.js";
 import { postureCheckinData, postureLogKey } from "../posture.js";
 import { $, esc, openSheet, closeSheet, toast, fmtDate, confirmSheet } from "./dom.js";
@@ -156,7 +155,7 @@ function formHtml(ctx, type, f) {
     const logsNote = f._logsNote || "";
     body = section("Pain", `${painQ("Worst back pain today")}${painContextHtml(f, P)}
         ${qToggle("limited", "My back limited what I wanted to do", f.limited)}
-        ${qStep("forced_rest", "Times you had to stop and rest outside of scheduled breaks", f.forced_rest, { step: 1, hint: "Pre-filled from today's Relief counters. Scheduled Work-timer breaks are not counted." })}
+        ${qStep("forced_rest", "Times you had to stop and rest outside of scheduled breaks", f.forced_rest, { step: 1, hint: "Only count times you had to stop and rest. Relief logs and scheduled Work-timer breaks are not counted." })}
         ${qToggle("hip_shift", "Hips feel shifted to one side", f.hip_shift)}`)
       + (logsNote ? `<p class="ci-hint">${esc(logsNote)}</p>` : "")
       + safetyHtml(f);
@@ -182,8 +181,7 @@ async function defaultsFor(ctx, type, v, entry) {
   }
   if (type === "evening") {
     const x = await todayExtras(ctx, entry.date);
-    const fromRelief = forcedRestFromReliefLogs(x.day);
-    Object.assign(f, { forced_rest: fromRelief ?? 0, _logsNote: eveningLogsNote(x) });
+    Object.assign(f, { forced_rest: 0, _logsNote: eveningLogsNote(x) });
   }
   if (type === "night") Object.assign(f, { ready: true });
   return f;
@@ -338,7 +336,7 @@ function answersHtml(ctx, c) {
     html += group("What you did", items);
   } else if (c.type === "evening") {
     const st = d.standing || {}, sit = d.sitting;
-    html += group("Pain", row("Worst back pain today", painV(d.pain_peak_today)) + row("Back limited you", yn(d.activity_limited)) + row("Unplanned relief (Relief counters)", txt(d.forced_rest_count)) + row("Hips shifted", yn(d.hip_shift)) + cause);
+    html += group("Pain", row("Worst back pain today", painV(d.pain_peak_today)) + row("Back limited you", yn(d.activity_limited)) + row("Forced rests", txt(d.forced_rest_count)) + row("Hips shifted", yn(d.hip_shift)) + cause);
     const pressH = st.censored === true || st.first_pressure_h === null ? "Never, stayed comfortable" : has(st.first_pressure_h) ? `After ${fmtH(st.first_pressure_h)}` : "";
     html += group("From Today and the Work timer", row("Pressure reached 3/10", pressH)
       + row("Preventive standing breaks", txt(st.breaks_taken)) + row("Preventive decompression breaks", txt(st.decomp_breaks_done)) + row("Walking", has(d.walk_min) ? `${esc(d.walk_min)} min` : ""));
@@ -497,10 +495,16 @@ export async function renderHistory(ctx, main) {
     const ss = v.sessions.filter((s) => s.local_date === d);
     const decisions = (logsBy[d] || []).sort((a, b) => (a.ts < b.ts ? -1 : 1));
     const flags = flagsBy[d] || [];
+    const heldReasons = [];
+    if (day?.color === "red") heldReasons.push("Day held: red flag");
+    else if (day?.color === "orange") heldReasons.push("Day held: orange flare");
+    else if (day?.color === "yellow") heldReasons.push("Day held: yellow check-in");
+    for (const f of flags) heldReasons.push(`Held: unexpected pain flag on ${f.item_key ? itemName(ctx, f.item_key) : "workout"}`);
     return `<section class="card hist-day"><div class="ci-head"><h2>${esc(fmtDate(d))}</h2>${day ? `<span class="pill ${day.color}">${cap(day.color)}</span>` : '<span class="pill none">No check-ins</span>'}</div>
       <div class="chips">${cis.map((c) => `<button class="chip-btn ${v.evals[c.id].color}" type="button" data-ci-view="${esc(c.id)}">${esc(LABEL[c.type])}</button>`).join("")}</div>
       ${day?.reasons.length ? `<ul class="reasons">${tidyReasons(day.reasons).map((r) => `<li>${esc(r)}</li>`).join("")}</ul>` : ""}
-      ${ss.map((s) => `<p class="small">🏋️ ${esc(WORKOUT_NAMES[s.template] || s.template.replace(/_/g, " "))}${s.final_color ? ` · ${cap(s.final_color)}${s.status === "final" ? "" : " so far"}` : " · waiting on check-ins"}${s.clean ? " · counts toward advancing" : ""}</p>`).join("")}
+      ${heldReasons.length ? `<p class="small muted">${esc(heldReasons.join(" · "))}</p>` : ""}
+      ${ss.map((s) => `<p class="small">🏋️ ${esc(WORKOUT_NAMES[s.template] || s.template.replace(/_/g, " "))}${s.final_color ? ` · ${cap(s.final_color)}${s.status === "final" ? "" : " so far"}` : ""}${s.clean ? " · clean completion" : s.final_color === "orange" || s.final_color === "red" ? " · held (flare)" : s.final_color === "yellow" ? " · held (yellow check-in)" : ""}</p>`).join("")}
       ${reliefHistoryHtml(ctx, dayRecs.find((r) => r.local_date === d) || {})}${flags.length ? `<div class="pain-flag-hist"><small class="muted">Unexpected pain</small>${flags.map((f) => `<p class="small">${esc(flagLine(d, f))}</p>`).join("")}</div>` : ""}
       ${decisions.length ? `<div class="decisions"><small class="muted">Plan decisions</small>${decisions.map((l) => `<p class="small">${esc(l.message || `${l.rule_id}: ${l.outcome}`)}</p>`).join("")}</div>` : ""}</section>`;
   };

@@ -45,56 +45,94 @@ export function levelStatus(state, levelsDoc, cfg, testsDoc) {
   const level = levelById(levelsDoc, state.level_id);
   const exit = level?.exit || {};
   const req = state.lock?.easy_dose ? state.lock.clean_required : (cfg?.advance?.clean_exposures_required ?? 2);
+  const holds = state.x?.item_holds || {};
+  const gateDates = state.x?.gate_test_dates || {};
   const all = (level?.items || []).filter((i) => !i.optional && i.block !== "relief");
   const rows = all.map((i) => {
     const st = state.item_state[i.item_key] || {};
-    return { key: i.item_key, exercise_id: i.exercise_id, block: i.block, rung: st.rung ?? i.start_rung, target: i.target_rung, rungs: i.rungs.length, held_out: !!st.held_out, exposures: st.clean_exposures || 0, needed: req, atTarget: (st.rung ?? i.start_rung) >= i.target_rung && !st.held_out };
+    const hold = holds[i.item_key] || null;
+    return {
+      key: i.item_key, exercise_id: i.exercise_id, block: i.block,
+      rung: st.rung ?? i.start_rung, target: i.target_rung, rungs: i.rungs.length,
+      held_out: !!st.held_out, exposures: st.clean_exposures || 0, needed: req,
+      atTarget: (st.rung ?? i.start_rung) >= i.target_rung && !st.held_out,
+      holdReason: hold?.reason || null, holdDate: hold?.date || null,
+    };
   });
   const notAt = rows.filter((r) => !r.atTarget);
   const streak = state.level_clean_streak || 0, streakNeed = exit.clean_streak_sessions ?? 0;
   const gates = (exit.tests || []).map((t) => {
     const g = state.gate_tests?.[t.test_id] || { status: "not_started" };
-    return { ...t, status: g.status, value: g.value, retestAfter: g.retest_after_clean_sessions || 0, test: (testsDoc?.tests || []).find((x) => x.id === t.test_id) };
+    return {
+      ...t, status: g.status, value: g.value, sessionId: g.session_id || null,
+      testDate: gateDates[t.test_id] || null,
+      retestAfter: g.retest_after_clean_sessions || 0,
+      test: (testsDoc?.tests || []).find((x) => x.id === t.test_id),
+    };
   });
   const nonOptional = gates.filter((g) => !g.optional);
   const confirmed = nonOptional.filter((g) => g.status === "pass_confirmed").length;
+  const provisional = nonOptional.filter((g) => g.status === "pass_provisional").length;
+  const gatesAvailable = state.mode === "active" && nonOptional.length > 0;
   const checks = [
-    { id: "items", ok: notAt.length === 0, label: "Every required exercise at its target", detail: notAt.length ? `${rows.length - notAt.length} of ${rows.length} there` : `All ${rows.length} there` },
-    { id: "streak", ok: streak >= streakNeed, label: `${streakNeed} clean strength sessions in a row`, detail: `${Math.min(streak, streakNeed)} of ${streakNeed}` },
-    { id: "gates", ok: nonOptional.length > 0 && confirmed === nonOptional.length, label: "Gate tests passed and confirmed", detail: state.gate_pending ? `${confirmed} of ${nonOptional.length} confirmed` : "Unlock once the two above are done" },
+    { id: "gates", ok: nonOptional.length > 0 && confirmed === nonOptional.length, label: "Exit gate tests passed and confirmed", detail: `${confirmed} of ${nonOptional.length} confirmed${provisional ? ` (${provisional} waiting on tomorrow)` : ""}` },
+    { id: "items", ok: notAt.length === 0, label: "Exercise rungs (self-paced)", detail: notAt.length ? `${rows.length - notAt.length} of ${rows.length} at target` : `All ${rows.length} at target` },
   ];
-  const next = state.mode !== "active" ? MODE_TEXT[state.mode] : notAt.length ? "Keep logging clean sessions; exercises step up after consecutive clean exposures." : streak < streakNeed ? `Keep logging clean sessions (${streak} of ${streakNeed}).` : state.gate_pending ? "Gate tests are next." : "Criteria met; gate tests unlock on the next evaluation.";
+  const next = state.mode !== "active"
+    ? MODE_TEXT[state.mode]
+    : provisional > 0
+      ? "Gate test passed — confirms automatically tomorrow with a green/yellow morning check-in, or tap Confirm tomorrow if no flare."
+      : nonOptional.length
+        ? "Each exercise advances after 2 clean completions. Log gate tests whenever you're ready to move up."
+        : "Keep logging clean completions.";
   return {
-    level, mode: state.mode, modeText: MODE_TEXT[state.mode] || "", checks, rows, notAt, streak, streakNeed, gates, gatePending: !!state.gate_pending, next,
+    level, mode: state.mode, modeText: MODE_TEXT[state.mode] || "", checks, rows, notAt, streak, streakNeed, gates,
+    gatePending: gatesAvailable, next,
     probation: state.probation_sessions_remaining || 0, lock: state.lock?.easy_dose ? { clean_required: state.lock.clean_required } : null,
     clinician: !!state.clinician_recommended, extra: exit.extra || [], isLast: levelNumber(state.level_id) >= 8,
   };
 }
 
 export const GATE_STATUS = {
-  not_started: ["Not tested yet", "later"], pass_provisional: ["Passed, waiting on a green morning", "yellow"], pass_confirmed: ["Confirmed", "green"],
+  not_started: ["Not tested yet", "later"], pass_provisional: ["Passed — confirms tomorrow (no flare)", "yellow"], pass_confirmed: ["Confirmed", "green"],
   fail: ["Not passed", "orange"], skipped_optional: ["Skipped", "later"],
 };
 export const GROUP_LABEL = { core: "Core endurance", strength: "Strength", function: "Function", impact: "Impact", speed: "Speed and agility", balance: "Balance", pattern: "Movement patterns", sport: "Sport" };
 
-/** Tests that can be run now: never tested, or failed with the retest wait served. */
-export const testable = (g) => g.status === "not_started" || (g.status === "fail" && g.retestAfter === 0);
+/** Tests that can be run now: never tested, or failed (self-paced: retest whenever ready). */
+export const testable = (g) => g.status === "not_started" || g.status === "fail";
 
-/** Which groups can be tested, and whether today is a valid day (yesterday and this morning green). */
-export function gateEligibility({ state, status, daily = {}, evals = {}, checkins = [], today }) {
+/** Which groups can be tested right now (always unlocked in active mode unless today has an orange/red flare). */
+export function gateEligibility({ state, status, daily = {}, today }) {
   if (state.mode !== "active") return { ok: false, why: "Gate tests wait until you're back in normal training.", groups: [] };
-  if (!state.gate_pending) return { ok: false, why: "Not yet: finish the level's other criteria first.", groups: [] };
   const todo = status.gates.filter(testable);
   const byGroup = {};
   for (const g of todo) (byGroup[g.test?.category || "function"] ||= []).push(g);
   const groups = Object.entries(byGroup).map(([k, tests]) => ({ id: k, label: GROUP_LABEL[k] || k, tests }));
-  if (!groups.length) return { ok: false, why: "Nothing to test right now. Passed tests are waiting on a green morning, or failed ones on more clean sessions.", groups };
-  const y = daily[addDays(today, -1)];
-  if (!y || y.color !== "green") return { ok: false, why: "Test days need a green yesterday. Wait for a day with all-green check-ins.", groups };
-  const m = checkins.filter((c) => c.type === "morning" && c.local_date === today).sort((a, b) => (a.ts < b.ts ? -1 : 1)).pop();
-  if (!m) return { ok: false, why: "Do this morning's check-in first.", groups };
-  if (evals[m.id]?.color !== "green") return { ok: false, why: "Test days need a green morning check-in. Not today.", groups };
-  return { ok: true, why: "Yesterday and this morning are green. Today is a good day to test.", groups };
+  if (!groups.length) return { ok: false, why: "All tests are passed or waiting on next-day confirmation.", groups };
+  const todayCol = daily[today]?.color;
+  if (todayCol === "orange" || todayCol === "red") {
+    return { ok: false, why: "Today has an orange/red flare logged. Wait until it calms down before testing.", groups };
+  }
+  return { ok: true, why: "Ready whenever you are. Pass all required tests with no orange/red flare the next day to move up.", groups };
+}
+
+/** Provisional gate passes that can be manually confirmed today (next day or later, with no orange/red flare). */
+export function confirmableGates({ state, status, daily = {}, sessions = [], today }) {
+  if (state.mode !== "active") return { canConfirm: false, waitingToday: false, blockedByFlare: false, count: 0 };
+  const sessDateById = Object.fromEntries((sessions || []).map((s) => [s.id, s.local_date]));
+  const prov = (status.gates || []).filter((g) => g.status === "pass_provisional");
+  if (!prov.length) return { canConfirm: false, waitingToday: false, blockedByFlare: false, count: 0 };
+  let ready = 0, waitingToday = false, blockedByFlare = false;
+  for (const g of prov) {
+    const d = g.testDate || (g.sessionId ? sessDateById[g.sessionId] : null);
+    if (d && d >= today) { waitingToday = true; continue; }
+    const dates = [d, d ? addDays(d, 1) : null, today].filter(Boolean);
+    const flare = dates.some((x) => daily[x]?.color === "orange" || daily[x]?.color === "red");
+    if (flare) blockedByFlare = true;
+    else ready++;
+  }
+  return { canConfirm: ready > 0, waitingToday, blockedByFlare, count: ready };
 }
 
 /** One entered result -> the gate_results entry stored on the session. `value` is a number or "met" / "not met". */

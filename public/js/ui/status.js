@@ -1,9 +1,9 @@
 // Phase 3 UI: Status page (why the plan decided what it did, what's needed to advance), gate-test sessions,
 // the red-flag screen, announcement screens for level changes, and the L6 equipment reconfirm.
 import { loadView, refreshEngine, qScale, qStep, qToggle, wireForm, painBands, openForm, onClick as checkinClick, redBannerHtml, checkinCardHtml, refreshBadges } from "./checkins.js";
-import { levelStatus, gateEligibility, thresholdText, isNumericTest, gateResult, buildGateSession, GATE_STATUS, GROUP_LABEL, unseenDecisions, decisionCopy, ruleLabel, REQUIRED_EQUIPMENT, needsEquipConfirm, testable } from "../status.js";
+import { levelStatus, gateEligibility, confirmableGates, thresholdText, isNumericTest, gateResult, buildGateSession, GATE_STATUS, GROUP_LABEL, unseenDecisions, decisionCopy, ruleLabel, REQUIRED_EQUIPMENT, needsEquipConfirm, testable } from "../status.js";
 import { RED_FLAGS, redGuidance } from "../checkins.js";
-import { engineConfig, manual, recordGate } from "../pipeline.js";
+import { engineConfig, manual, recordGate, confirmGates } from "../pipeline.js";
 import { gatePass } from "../engine.js";
 import { isoLocal, localDate, ulid } from "../util.js";
 import { DISCLAIMER, BODY_WEIGHT_LB } from "../defaults.js";
@@ -19,21 +19,30 @@ export function statusCardHtml(ctx, v) {
   const st = statusOf(ctx);
   if (ctx.state.mode === "red_stop") return "";
   const lv = st.level;
-  const pct = st.streakNeed ? Math.min(1, st.streak / st.streakNeed) : 0;
+  const atTargetCount = st.rows.length - st.notAt.length;
+  const pct = st.rows.length ? Math.min(1, atTargetCount / st.rows.length) : 0;
   let cta = "";
-  if (ctx.state.mode === "active" && st.gatePending) {
-    const e = gateEligibility({ state: ctx.state, status: st, daily: v.daily, evals: v.evals, checkins: v.checkins, today: v.date });
-    cta = e.groups.length ? `<p class="small">${esc(e.ok ? "Gate tests are ready." : `Gate tests are next. ${e.why}`)}</p>${e.ok ? '<button class="btn primary" type="button" data-gate-start>Run a test session</button>' : ""}` : "";
+  if (ctx.state.mode === "active" && st.gates.length) {
+    const conf = confirmableGates({ state: ctx.state, status: st, daily: v.daily, sessions: v.sessions, today: v.date });
+    const e = gateEligibility({ state: ctx.state, status: st, daily: v.daily, today: v.date });
+    if (conf.canConfirm) {
+      cta = `<p class="small">Gate test passed — no flare logged.</p><button class="btn primary" type="button" data-gate-confirm>Confirm pass (no flare)</button>`;
+    } else if (e.ok && e.groups.length) {
+      cta = '<button class="btn" type="button" data-gate-start>Log gate tests</button>';
+    }
   }
   const parts = [];
   if (st.mode !== "active") parts.push(st.modeText);
   else {
-    parts.push(`${st.streak} of ${st.streakNeed} clean strength sessions`);
+    const reqGates = st.gates.filter((g) => !g.optional);
+    const confirmed = reqGates.filter((g) => g.status === "pass_confirmed").length;
+    parts.push(`${atTargetCount} of ${st.rows.length} exercises at target`);
+    if (reqGates.length) parts.push(`${confirmed}/${reqGates.length} gate tests confirmed`);
     if (st.probation) parts.push(`probation: ${st.probation} session${st.probation > 1 ? "s" : ""} left, none can be orange`);
     if (st.lock) parts.push("easy-dose mode (3 clean sessions to lift)");
   }
   return `<section class="card status-card"><div class="ci-head"><h2>${esc(lv?.id || "")} · ${esc(lv?.name || "")}</h2><a class="link" href="#/status">Details</a></div>
-    ${st.mode === "active" && st.streakNeed ? `<div class="meter" aria-hidden="true"><span style="width:${Math.round(pct * 100)}%"></span></div>` : ""}
+    ${st.mode === "active" && st.rows.length ? `<div class="meter" aria-hidden="true"><span style="width:${Math.round(pct * 100)}%"></span></div>` : ""}
     <p class="small">${esc(parts.join(" · "))}</p>${cta}</section>`;
 }
 
@@ -43,7 +52,8 @@ export async function renderStatus(ctx, main) {
   const v = await loadView(ctx);
   const st = statusOf(ctx);
   const lv = st.level;
-  const elig = gateEligibility({ state: ctx.state, status: st, daily: v.daily, evals: v.evals, checkins: v.checkins, today: v.date });
+  const elig = gateEligibility({ state: ctx.state, status: st, daily: v.daily, today: v.date });
+  const conf = confirmableGates({ state: ctx.state, status: st, daily: v.daily, sessions: v.sessions, today: v.date });
   const log = [...v.logs].sort((a, b) => (new Date(b.ts) - new Date(a.ts)) || (a.id < b.id ? 1 : -1)).slice(0, 15);
   const pill = (c, t) => `<span class="pill ${c}">${esc(t)}</span>`;
 
@@ -59,22 +69,35 @@ export async function renderStatus(ctx, main) {
     <p class="small"><b>Right now:</b> ${esc(st.next)}</p>
     ${st.probation ? `<p class="small">Probation: the next ${st.probation} session${st.probation > 1 ? "s" : ""} can't be orange, or you step back a level.</p>` : ""}
     ${st.lock ? '<p class="small">Easy-dose mode is on after a rough patch: strength items use one set fewer until 3 clean sessions.</p>' : ""}
-    ${st.rows.length ? `<details class="ci-more"><summary>Exercises: ${st.rows.length - st.notAt.length} of ${st.rows.length} at target</summary>
-      ${st.rows.map((r) => `<div class="ex-row">${dot(r.atTarget ? "green" : r.held_out ? "orange" : "later")}<span><b>${esc(exName(ctx, r.exercise_id))}</b><small>${r.held_out ? "Held out for now" : r.atTarget ? "At target" : `Step ${r.rung + 1} of ${r.target + 1} · ${r.exposures}/${r.needed} clean sessions toward the next step`}</small></span></div>`).join("")}</details>` : ""}</section>`;
+    ${st.rows.length ? `<details class="ci-more" open><summary>Exercises: ${st.rows.length - st.notAt.length} of ${st.rows.length} at target</summary>
+      ${st.rows.map((r) => {
+        const prog = r.held_out
+          ? "Held out for now"
+          : r.atTarget
+            ? "At target"
+            : `Step ${r.rung + 1} of ${r.target + 1} · ${r.exposures}/${r.needed} toward next step`;
+        const hold = r.holdReason ? ` · ${r.holdReason}` : "";
+        return `<div class="ex-row">${dot(r.atTarget ? "green" : r.held_out || r.holdReason ? "orange" : "later")}<span><b>${esc(exName(ctx, r.exercise_id))}</b><small>${esc(prog + hold)}</small></span></div>`;
+      }).join("")}</details>` : ""}</section>`;
 
-  // Gate tests
+  // Gate tests (always visible and self-paced)
   if (st.gates.length) {
-    html += `<section class="card"><h2>Gate tests</h2><p class="small muted">Objective checks that decide the move up. Run on a green day, one group per session. A pass counts once the next morning is green too. Weights are based on 180 lb body weight, rounded to 5 lb.</p>`;
+    html += `<section class="card"><h2>Gate tests</h2><p class="small muted">Log these whenever you're ready to move up. A pass confirms automatically with a green or yellow morning check-in the next day, or tap Confirm the next day if no orange/red flare occurred. Weights are based on 180 lb body weight, rounded to 5 lb.</p>`;
     html += st.gates.map((g) => {
       const [label, cls] = GATE_STATUS[g.status] || [g.status, "later"];
-      const retest = g.status === "fail" ? (g.retestAfter > 0 ? ` · retest after ${g.retestAfter} more clean session${g.retestAfter > 1 ? "s" : ""}` : " · ready to retest") : "";
+      const retest = g.status === "fail" ? " · ready to retest" : "";
       return `<details class="gate"><summary>${dot(cls)}<span class="gate-copy"><b>${esc(g.test?.name || g.test_id)}${g.optional ? " <small>(optional)</small>" : ""}</b><small>Target: ${esc(thresholdText(g.test, g.threshold, BODY_WEIGHT_LB))}</small><small>${esc(label + retest)}</small></span></summary>
         <p class="small">${esc(g.test?.protocol || "")}</p><p class="small muted">${esc(g.test?.safety || "")}</p>
         ${g.optional && g.status === "not_started" ? `<button class="btn" type="button" data-skip-test="${esc(g.test_id)}">Skip for good (log why)</button>` : ""}</details>`;
     }).join("");
-    if (ctx.state.mode === "active" && st.gatePending) {
-      html += `<p class="small ${elig.ok ? "" : "muted"}">${esc(elig.why)}</p>${elig.ok && elig.groups.length ? '<button class="btn primary" type="button" data-gate-start>Run a test session</button>' : ""}`;
-    } else if (ctx.state.mode === "active") html += `<p class="small muted">Tests unlock once every required exercise is at target and the clean-session streak is met.</p>`;
+    if (ctx.state.mode === "active") {
+      if (conf.canConfirm) {
+        html += `<p class="small">Passed gate test(s) ready to confirm — no orange/red flare logged.</p><button class="btn primary" type="button" data-gate-confirm>Confirm pass (no flare)</button> `;
+      } else if (conf.waitingToday) {
+        html += `<p class="small muted">Passed today — confirms automatically tomorrow with a green/yellow morning check-in, or tap Confirm tomorrow if no flare.</p>`;
+      }
+      html += `<p class="small ${elig.ok ? "" : "muted"}">${esc(elig.why)}</p>${elig.ok && elig.groups.length ? '<button class="btn primary" type="button" data-gate-start>Log gate tests</button>' : ""}`;
+    }
     html += `</section>`;
   }
 
@@ -300,10 +323,19 @@ export function openEquip(ctx) {
 }
 
 /** Delegated clicks for this module. Resolves true when handled (falls through to the check-in handlers otherwise). */
+async function doConfirmGates(ctx) {
+  const before = ctx.state.level_id;
+  const r = await confirmGates(ctx.store, ctx.docs, ctx.profile);
+  ctx.state = r.state;
+  ctx.render();
+  toast(ctx.state.level_id !== before ? `Promoted to ${ctx.state.level_id}!` : "Gate test pass confirmed.");
+}
+
 export async function onClick(ctx, e) {
   const t = e.target;
   let el;
   if (t.closest("[data-gate-start]")) { await openGateStart(ctx); return true; }
+  if (t.closest("[data-gate-confirm]")) { await doConfirmGates(ctx); return true; }
   if ((el = t.closest("[data-skip-test]"))) { await openSkipTest(ctx, el.dataset.skipTest); return true; }
   if ((el = t.closest("[data-act]"))) { await doAction(ctx, el.dataset.act); return true; }
   if (t.closest("[data-equip]")) { openEquip(ctx); return true; }

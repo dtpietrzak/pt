@@ -32,7 +32,7 @@ export async function evaluate(store, docs, profile, { now = new Date(), newId =
   const prev = (await store.kvGet("state"));
   const data = await loadData(store);
   const s = profile?.settings || {};
-  data.settings = { cap: s.max_item_changes_per_finalized_session, layoffEnabled: s.layoff_rule_enabled };
+  data.settings = { layoffEnabled: s.layoff_rule_enabled };
   const r = runEngine(prev, data, { levels: docs.levels, tests: docs.tests }, engineConfig(docs, profile), isoLocal(now), newId);
   let changed = false;
   if (!same(stable(prev), stable(r.state))) {
@@ -85,13 +85,24 @@ export async function clearRed(store, docs, profile, note, { now = new Date(), n
   return r;
 }
 
-/** Any manual engine event (flare, pause, resume, skip_optional_test, red_report). Persists state and log. */
+/** Any manual engine event (flare, pause, resume, skip_optional_test, red_report, confirm_gates). Persists state and log. */
 export async function manual(store, docs, profile, ev, { now = new Date(), newId = () => ulid() } = {}) {
   const prev = await store.kvGet("state");
   const r = manualEvent(prev, docs.levels, engineConfig(docs, profile), ev, isoLocal(now), newId);
   if ((await writeState(store, r.state)) !== r.state) return { ...r, state: await store.kvGet("state"), log: [] };
   for (const e of r.log) await store.put("log", e);
   return r;
+}
+
+/** Next-day manual confirmation for provisional gate passes when no morning check-in was logged and no flare occurred. */
+export async function confirmGates(store, docs, profile, { now = new Date(), newId = () => ulid() } = {}) {
+  const prev = await store.kvGet("state");
+  const data = await loadData(store);
+  const cfg = engineConfig(docs, profile);
+  const evals = runEngine(prev, data, { levels: docs.levels, tests: docs.tests }, cfg, isoLocal(now), newId);
+  const sessionDates = Object.fromEntries(data.sessions.map((s) => [s.id, s.local_date]));
+  await manual(store, docs, profile, { type: "confirm_gates", daily: evals.daily, sessionDates }, { now, newId });
+  return evaluate(store, docs, profile, { now, newId });
 }
 
 /**

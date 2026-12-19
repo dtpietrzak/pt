@@ -56,25 +56,23 @@ test("relief logs stay off the checklist and count by day and type", () => {
   assert.deepEqual(countByType(reliefLogOf(d1)), { EX_DECOMP_90_90: 1, EX_STAND_EXTENSION: 1 });
 });
 
-test("forced_rest comes from relief_log; scheduled decomp counters are ignored", () => {
-  const day = { relief_log: [newReliefEntry({ exercise_id: "EX_DECOMP_90_90", ts: "t", id: "a" })], decomp_breaks_done: 9 };
-  assert.equal(forcedRestFromReliefLogs(day), 1);
-  // no explicit form value: fill forced_rest from the log, leave decomp unset
+test("relief logs stay strictly tracking-only and never populate forced_rest", () => {
+  const day = { relief_log: [newReliefEntry({ exercise_id: "EX_DECOMP_90_90", ts: "t", id: "a" }), newReliefEntry({ exercise_id: "EX_DOOR_HANG", ts: "t2", id: "b" })], decomp_breaks_done: 9 };
+  assert.equal(forcedRestFromReliefLogs(day), null);
+  // no explicit form value: forced_rest defaults to 0 regardless of relief_log entries
   const f = eveningFromLogs({ day, blocks: [] }, { pain: 2, leg: "none" });
-  assert.equal(f.forced_rest, 1);
+  assert.equal(f.forced_rest, 0);
   assert.equal(f.decomp, undefined);
   assert.equal(f.breaks, undefined);
-  // an explicit form/vector forced_rest wins; relief_log never writes decomp_breaks_done
-  const fKeep = eveningFromLogs({ day, blocks: [] }, { pain: 2, forced_rest: 0, leg: "none" });
-  assert.equal(fKeep.forced_rest, 0);
-  assert.equal(fKeep.decomp, undefined);
-  // no log array: do not treat leftover Today/work decomp counters as symptoms
-  const f2 = eveningFromLogs({ day: { decomp_breaks_done: 2, standing_breaks_done: 5 }, blocks: [] }, { pain: 2, forced_rest: 0, leg: "none" });
+  // an explicit manual forced_rest value is preserved
+  const fManual = eveningFromLogs({ day, blocks: [] }, { pain: 2, forced_rest: 2, leg: "none" });
+  assert.equal(fManual.forced_rest, 2);
+  assert.equal(fManual.decomp, undefined);
+  // no log array: leftover Today/work decomp counters are ignored
+  const f2 = eveningFromLogs({ day: { decomp_breaks_done: 2, standing_breaks_done: 5 }, blocks: [] }, { pain: 2, leg: "none" });
   assert.equal(f2.decomp, undefined);
   assert.equal(f2.breaks, undefined);
   assert.equal(f2.forced_rest, 0);
-  const f3 = eveningFromLogs({ day: {} }, { pain: 2, forced_rest: 0, leg: "none" });
-  assert.equal(f3.decomp, undefined);
   assert.equal(forcedRestFromReliefLogs({}), null);
 });
 

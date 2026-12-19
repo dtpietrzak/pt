@@ -96,13 +96,11 @@ export function reliefWeekSummary(daysMap, today) {
 }
 
 /**
- * Unplanned relief count for the evening forced_rest field.
- * Returns null when no relief_log array is present so callers can fall back
- * to an explicit form/vector value. Scheduled work-timer breaks are never included.
+ * Relief logs are strictly tracking-only and never feed into evening forced_rest.
+ * Kept as a no-op export for backwards compatibility.
  */
-export function forcedRestFromReliefLogs(day) {
-  if (!day || !Array.isArray(day.relief_log)) return null;
-  return day.relief_log.length;
+export function forcedRestFromReliefLogs() {
+  return null;
 }
 
 export function reliefRangeSummary(daysMap, start, end) {

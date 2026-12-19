@@ -197,7 +197,8 @@ test("pipeline: a full session day finalizes after the next morning, and re-runn
   await put(store, buildCheckIn("night", { ...f, pain: 1 }, ctx(at(d, "22:00"))));
   let r = await evaluate(store, docs, profile, { now: at(d, "22:30") });
   let s = await store.get("sessions", "S1");
-  assert.equal(s.status, "provisional");
+  assert.equal(s.status, "final");
+  assert.equal(s.clean, true);
   assert.deepEqual(validate(SESSION, s).errors, []);
   await put(store, buildCheckIn("morning", { ...f, pain: 1, stiffness_min: 25, sleep_hours: 7.5, sleep_quality: 4 }, ctx(at(d2, "08:30"))));
   r = await evaluate(store, docs, profile, { now: at(d2, "09:00") });
@@ -320,7 +321,7 @@ test("a work-timer day does not count scheduled decompress phases as unplanned r
   const f = eveningFromLogs({ blocks, posture: pc, day: {} }, { pain: 1, leg: "none" });
   assert.equal(f.breaks, undefined);
   assert.equal(f.decomp, undefined);
-  assert.equal(f.forced_rest, undefined);
+  assert.equal(f.forced_rest, 0);
   assert.equal(f.upright_h, undefined);
   assert.equal(f.walk_min, undefined);
   const rec = buildCheckIn("evening", { ...f, forced_rest: 0 }, ctx(at(d, "19:00"), { posture: pc }));
